@@ -9,9 +9,35 @@ on:
 permissions: {}
 
 jobs:
-  build:
+  draft:
+    runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
+    outputs:
+      build: ${{ steps.prepare.outputs.build }}
+    steps:
+      - id: prepare
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[a-f0-9]{40}$ ]]
+          tag="build-$SHA"
+          if gh release view "$tag" --json isDraft --jq .isDraft > state; then
+            if grep -qx false state; then exit 0; fi
+          else
+            gh release create "$tag" --draft --prerelease --target "$SHA" \
+              --title "Hola Limbo · ${SHA:0:10}" --notes "Automated Windows and Linux x86-64 build of $SHA."
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: draft
+    if: needs.draft.outputs.build == 'true'
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -42,13 +68,14 @@ jobs:
       - name: Package Windows
         if: runner.os == 'Windows'
         run: Compress-Archive -Path target/release/holalimbo.exe,config.example.toml,README.md -DestinationPath holalimbo-windows-x86_64.zip
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.sha }}-${{ matrix.platform }}
-          path: holalimbo-${{ matrix.platform }}.*
-          if-no-files-found: error
-          retention-days: 3
-          overwrite: true
+      - name: Upload to draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+          PLATFORM: ${{ matrix.platform }}
+        run: gh release upload "build-$SHA" holalimbo-"$PLATFORM".* --clobber
 
   publish:
     needs: build
@@ -60,21 +87,15 @@ jobs:
       GH_REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: ${{ inputs.sha }}-*
-          merge-multiple: true
       - name: Publish tested binaries
         shell: bash
         run: |
           set -euo pipefail
           tag="build-$SHA"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Already published $tag"
-            exit 0
-          fi
+          gh release download "$tag" --pattern 'holalimbo-*'
+          tar -tzf holalimbo-linux-x86_64.tar.gz
+          unzip -t holalimbo-windows-x86_64.zip
           files=(holalimbo-linux-x86_64.tar.gz holalimbo-windows-x86_64.zip)
           sha256sum "${files[@]}" > SHA256SUMS
-          gh release create "$tag" "${files[@]}" SHA256SUMS --target "$SHA" \
-            --title "Hola Limbo · ${SHA:0:10}" --prerelease \
-            --notes "Automated build of $SHA. Includes Windows and Linux x86-64 binaries, example configuration and checksums."
+          gh release upload "$tag" SHA256SUMS --clobber
+          gh release edit "$tag" --draft=false --prerelease

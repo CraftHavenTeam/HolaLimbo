@@ -3,6 +3,11 @@ on:
   push:
     branches: ['**']
   workflow_dispatch:
+    inputs:
+      commit:
+        description: Optional full commit SHA to rebuild
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -15,8 +20,15 @@ jobs:
       ids: ${{ steps.list.outputs.ids }}
     steps:
       - id: list
+        env:
+          REBUILD: ${{ inputs.commit }}
         shell: bash
         run: |
+          if [[ -n "$REBUILD" ]]; then
+            [[ "$REBUILD" =~ ^[a-f0-9]{40}$ ]]
+            echo "ids=[\"$REBUILD\"]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           ids=$(jq -c '[.commits[]?.id] | if length == 0 then [env.GITHUB_SHA] else . end' "$GITHUB_EVENT_PATH")
           echo "ids=$ids" >> "$GITHUB_OUTPUT"
 
