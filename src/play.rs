@@ -1,0 +1,146 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+pub struct Version {
+    pub protocol: u32,
+    join: u8,
+    abilities: u8,
+    position: u8,
+    chat: u8,
+    pub ping: u8,
+    pub reply: u8,
+}
+
+impl Version {
+    pub fn find(protocol: u32) -> Option<Self> {
+        let [join, abilities, position, chat, ping, reply] = match protocol {
+            4 | 5 | 47 => [1, 0x39, 8, 2, 0, 0],
+            107..=110 | 210 | 315 | 316 => [0x23, 0x2b, 0x2e, 0xf, 0x1f, 0xb],
+            335 => [0x23, 0x2b, 0x2e, 0xf, 0x1f, 0xc],
+            338 | 340 => [0x23, 0x2c, 0x2f, 0xf, 0x1f, 0xb],
+            393 | 401 | 404 => [0x25, 0x2e, 0x32, 0xe, 0x21, 0xe],
+            477 | 480 | 485 | 490 | 498 => [0x25, 0x31, 0x35, 0xe, 0x20, 0xf],
+            573 | 575 | 578 => [0x26, 0x32, 0x36, 0xf, 0x21, 0xf],
+            735 | 736 => [37, 49, 53, 14, 32, 16],
+            751 | 753 | 754 => [36, 48, 52, 14, 31, 16],
+            755..=758 => [38, 50, 56, 15, 33, 15],
+            759 => [35, 47, 54, 95, 30, 17],
+            760 => [37, 49, 57, 98, 32, 18],
+            761 => [36, 48, 56, 96, 31, 17],
+            762 | 763 => [40, 52, 60, 100, 35, 18],
+            764 => [41, 54, 62, 103, 36, 20],
+            765 => [41, 54, 62, 105, 36, 21],
+            766 | 767 => [43, 56, 64, 108, 38, 24],
+            768 | 769 => [44, 58, 66, 115, 39, 26],
+            770..=772 => [43, 57, 65, 114, 38, if protocol == 770 { 26 } else { 27 }],
+            773 | 774 => [48, 62, 70, 119, 43, 27],
+            775 => [49, 64, 72, 121, 44, 28],
+            776 => [50, 65, 73, 122, 45, 28],
+            777 | 778 => [50, 65, 73, 124, 45, 28],
+            _ => return None,
+        };
+        Some(Self {
+            protocol,
+            join,
+            abilities,
+            position,
+            chat,
+            ping,
+            reply,
+        })
+    }
+
+    pub fn challenge(self, id: u32) -> Vec<u8> {
+        match self.protocol {
+            4 | 5 => id.to_be_bytes().to_vec(),
+            340.. => u64::from(id).to_be_bytes().to_vec(),
+            _ => var(id),
+        }
+    }
+
+    pub async fn spawn(self, s: &mut TcpStream, max: usize, welcome: &str) -> io::Result<()> {
+        let p = self.protocol;
+        let join = if p >= 735 {
+            world::join(p, max)
+        } else {
+            let mut join = 1i32.to_be_bytes().to_vec();
+            join.push(if p < 47 { 1 } else { 3 });
+            if p >= 108 {
+                join.extend([0; 4])
+            } else {
+                join.push(0)
+            }
+            if p < 477 {
+                join.push(0)
+            }
+            if p >= 573 {
+                join.extend([0; 8])
+            }
+            join.push(max.min(255) as u8);
+            join.extend(string("flat"));
+            if p >= 477 {
+                join.push(2)
+            }
+            if p >= 47 {
+                join.push(1)
+            }
+            if p >= 573 {
+                join.push(0)
+            }
+            join
+        };
+        send(s, self.join, &join).await?;
+        if p >= 765 {
+            let event = match p {
+                765 => 32,
+                768 | 769 => 35,
+                773..=775 => 38,
+                776.. => 39,
+                _ => 34,
+            };
+            send(s, event, &[13, 0, 0, 0, 0]).await?;
+        }
+        let mut abilities = vec![7];
+        abilities.extend(0f32.to_be_bytes());
+        abilities.extend(0.1f32.to_be_bytes());
+        send(s, self.abilities, &abilities).await?;
+        if p == 47 {
+            let mut chunk = vec![0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1];
+            chunk.extend(var(12544));
+            chunk.extend([0; 10240]);
+            chunk.extend([255; 2048]);
+            chunk.extend([1; 256]);
+            send(s, 0x21, &chunk).await?;
+        }
+        let mut pos = Vec::new();
+        for v in [8f64, 64., 8.] {
+            pos.extend(v.to_be_bytes())
+        }
+        if p >= 768 {
+            pos.insert(0, 1);
+            pos.extend([0; 36])
+        } else {
+            pos.extend([0; 9]);
+            if p >= 107 {
+                pos.push(1)
+            }
+            if (755..762).contains(&p) {
+                pos.push(0)
+            }
+        }
+        send(s, self.position, &pos).await?;
+        let mut msg = string(&json!({"text":welcome,"color":"aqua"}).to_string());
+        if p >= 765 {
+            msg = vec![8];
+            msg.extend((welcome.len() as u16).to_be_bytes());
+            msg.extend(welcome.as_bytes());
+        }
+        if p >= 47 {
+            msg.push(if p >= 760 { 1 } else { 2 })
+        }
+        if (735..759).contains(&p) {
+            msg.extend([0; 16])
+        }
+        send(s, self.chat, &msg).await
+    }
+}

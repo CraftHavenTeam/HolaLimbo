@@ -1,0 +1,8 @@
+bind = "127.0.0.1:25566"
+max_players = 100
+motd = "§bHola Limbo §8• §fBekleme alanı"
+welcome = "Hola, {player}!"
+
+[velocity]
+enabled = false
+secret_file = "forwarding.secret"

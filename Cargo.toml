@@ -1,0 +1,13 @@
+[package]
+name = "holalimbo"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+serde_json = "1"
+md5 = "0.7"
+hmac = "0.12"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
