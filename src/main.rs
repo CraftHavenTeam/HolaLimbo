@@ -221,18 +221,18 @@ async fn login<'a>(
         return Err(invalid());
     }
     let Some(version) = Version::find(protocol) else {
-        reject(s, "Java 1.7.2–26.4 destekleniyor.").await?;
+        reject(s, "Please use Minecraft Java 1.7.2–26.4.").await?;
         return Ok(None);
     };
     let identity = if let Some(key) = &server.key {
         if protocol < 393 {
-            reject(s, "Velocity Modern için Java 1.13+ gerekli.").await?;
+            reject(s, "Velocity modern forwarding requires Java Edition 1.13 or later.").await?;
             return Ok(None);
         }
         match velocity::authenticate(s, key, &name).await {
             Ok(id) => id,
             Err(_) => {
-                reject(s, "Velocity doğrulaması başarısız.").await?;
+                reject(s, "Velocity verification failed.").await?;
                 return Ok(None);
             }
         }
@@ -240,7 +240,7 @@ async fn login<'a>(
         uuid(&name)
     };
     let Ok(slot) = server.slots.try_acquire() else {
-        reject(s, "Limbo dolu.").await?;
+        reject(s, "The limbo server is full.").await?;
         return Ok(None);
     };
     let id = if protocol == 4 {
@@ -317,16 +317,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg: Config = toml::from_str(&std::fs::read_to_string(path)?)?;
     let max = cfg.max_players;
     if cfg.welcome.len() > 4096 || cfg.motd.len() > 4096 {
-        return Err("welcome ve motd en fazla 4096 bayt olabilir".into());
+        return Err("welcome and motd must each fit in 4096 bytes".into());
     }
     if !(1..=100000).contains(&max) {
-        return Err("max_players 1..100000 aralığında olmalı".into());
+        return Err("max_players must be between 1 and 100000".into());
     }
     let key = if cfg.velocity.enabled {
         let raw = std::fs::read_to_string(cfg.velocity.secret_file)?;
         let key = raw.trim_end_matches(['\r', '\n']);
         if key.trim().is_empty() || key.contains(['\r', '\n']) {
-            return Err("Geçersiz Velocity anahtarı".into());
+            return Err("Invalid Velocity secret".into());
         }
         Some(key.as_bytes().to_vec())
     } else {

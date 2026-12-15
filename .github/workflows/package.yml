@@ -1,0 +1,80 @@
+name: Package one commit
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            suffix: ''
+          - os: windows-2025
+            platform: windows-x86_64
+            suffix: .exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - run: rustup default stable
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - run: node tests/smoke.mjs target/release/holalimbo${{ matrix.suffix }}
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: |
+          mkdir package
+          cp target/release/holalimbo config.example.toml README.md package/
+          tar -czf holalimbo-linux-x86_64.tar.gz -C package .
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path target/release/holalimbo.exe,config.example.toml,README.md -DestinationPath holalimbo-windows-x86_64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.sha }}-${{ matrix.platform }}
+          path: holalimbo-${{ matrix.platform }}.*
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      SHA: ${{ inputs.sha }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.sha }}-*
+          merge-multiple: true
+      - name: Publish tested binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="build-$SHA"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Already published $tag"
+            exit 0
+          fi
+          files=(holalimbo-linux-x86_64.tar.gz holalimbo-windows-x86_64.zip)
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$tag" "${files[@]}" SHA256SUMS --target "$SHA" \
+            --title "Hola Limbo · ${SHA:0:10}" --prerelease \
+            --notes "Automated build of $SHA. Includes Windows and Linux x86-64 binaries, example configuration and checksums."

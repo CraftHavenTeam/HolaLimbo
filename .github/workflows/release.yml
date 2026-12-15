@@ -1,0 +1,33 @@
+name: Release
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  commits:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.list.outputs.ids }}
+    steps:
+      - id: list
+        shell: bash
+        run: |
+          ids=$(jq -c '[.commits[]?.id] | if length == 0 then [env.GITHUB_SHA] else . end' "$GITHUB_EVENT_PATH")
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: commits
+    strategy:
+      fail-fast: false
+      matrix:
+        sha: ${{ fromJSON(needs.commits.outputs.ids) }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/package.yml
+    with:
+      sha: ${{ matrix.sha }}
