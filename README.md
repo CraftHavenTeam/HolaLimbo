@@ -182,6 +182,7 @@ Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holal
 - [x] Support spawn settings, multi-chunk Sponge v2/v3 schematics and configurable commands.
 - [x] Load Rhai plugins with join, command and leave hooks.
 - [x] Resolve versioned vanilla block states and stream large maps as players move.
+- [x] Decode the spawn palette in a 512 × 32 × 512 map with 13 headless client versions from 1.13.2 through 26.1.
 - [ ] Test a live Bedrock player through Geyser and Floodgate.
 
 ### Operations

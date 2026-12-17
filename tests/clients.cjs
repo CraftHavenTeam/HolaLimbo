@@ -48,7 +48,8 @@ async function check(version,port){
             const table=require('minecraft-data')(version).blocksByName
             for(const [i,b] of fixture.entries()){
               const pos=new (require('vec3').Vec3)(i%16,i>>8,(i>>4)%16)
-              const expected=table[b.name]?.defaultState??table.stone.defaultState
+              const alias={short_grass:'grass',dirt_path:'grass_path',water_cauldron:'cauldron'}[b.name]
+              const expected=(table[b.name]??table[alias]??table.stone).defaultState
               if(chunk.getBlockStateId(pos)!==expected)throw Error('Wrong state for '+b.name+' at '+pos+' got '+chunk.getBlockStateId(pos))
             }
           }
