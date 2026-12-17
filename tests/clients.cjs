@@ -6,6 +6,8 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hola-client-'))
 const conf=fs.readFileSync(path.join(__dirname,'../config.example.toml'),'utf8').split('[limbo]')[0].replace('25566','0')
 fs.writeFileSync(path.join(dir,'config.toml'),conf+'\n[limbo]\ncompression_threshold=128\ntitle="Ready"\nboss_bar="Hola"\ntab_header="Players"\nplugins=true\n')
+const fixture=process.env.HOLA_LARGE_MAP && require('./large-map.cjs')(path.join(dir,'large.schem'))
+if(fixture)fs.appendFileSync(path.join(dir,'config.toml'),'schematic="large.schem"\nschematic_origin=[-256,0,-256]\n')
 fs.mkdirSync(path.join(dir,'plugins'))
 fs.copyFileSync(path.join(__dirname,'../examples/hello.rhai'),path.join(dir,'plugins/hello.rhai'))
 const server=spawn(path.resolve(process.argv[2]),[],{cwd:dir,stdio:['ignore','pipe','inherit']})
@@ -15,7 +17,7 @@ async function check(version,port){
   const client=mc.createClient({host:'127.0.0.1',port,version,username:'HolaTest',auth:'offline',hideErrors:true})
   // The headless client has no bundled assets. Advertise the same core as a vanilla client.
   const write=client.write.bind(client)
-  client.write=(name,data)=>write(name,name==='select_known_packs'?{packs:[{namespace:'minecraft',id:'core',version}]}:data)
+  client.write=(name,data)=>write(name,name==='select_known_packs'?{packs:process.env.HOLA_NO_PACK?[]:[{namespace:'minecraft',id:'core',version}]}:data)
   const seen=new Set()
   await new Promise((resolve,reject)=>{
     let finished=false
@@ -39,9 +41,17 @@ async function check(version,port){
             if(require('node:zlib').inflateSync(packet.compressedChunkData).length!==10496)throw Error('Invalid legacy section')
             return
           }
-          const modern=client.protocolVersion>=766
+          const modern=require('minecraft-data')(version).version.version>=766
           const chunk=new Chunk({minY:modern?-64:0,worldHeight:modern?384:256})
           chunk.load(packet.chunkData,packet.bitMap,true,true)
+          if(fixture && packet.x===0 && packet.z===0){
+            const table=require('minecraft-data')(version).blocksByName
+            for(const [i,b] of fixture.entries()){
+              const pos=new (require('vec3').Vec3)(i%16,i>>8,(i>>4)%16)
+              const expected=table[b.name]?.defaultState??table.stone.defaultState
+              if(chunk.getBlockStateId(pos)!==expected)throw Error('Wrong state for '+b.name+' at '+pos+' got '+chunk.getBlockStateId(pos))
+            }
+          }
           if(chunk.getBlockStateId(new (require('vec3').Vec3)(8,64,8))!==0)throw Error('Spawn is obstructed')
         }catch(e){done('chunk: '+e.message)}
       }

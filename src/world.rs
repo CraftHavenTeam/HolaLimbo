@@ -89,96 +89,34 @@ fn dimension(p: u32) -> Compound {
     );
     d
 }
-fn biome() -> Compound {
-    let mut b = Compound::default();
-    b.string("precipitation", "none");
-    b.field(1, "has_precipitation", [0]);
-    b.string("category", "plains");
-    for (name, f) in [
-        ("depth", 0.1),
-        ("temperature", 0.8),
-        ("scale", 0.1),
-        ("downfall", 0.),
-    ] {
-        b.float(name, f)
-    }
-    let mut effects = Compound::default();
-    for (k, c) in [
-        ("sky_color", 0x83c8ff),
-        ("fog_color", 0xc7edff),
-        ("water_color", 0x375eff),
-        ("water_fog_color", 0x07143e),
-    ] {
-        effects.int(k, c)
-    }
-    b.field(10, "effects", effects.end());
-    b
-}
-
-fn damage_names(p: u32) -> Vec<&'static str> {
-    let mut names="generic arrow bad_respawn_point cactus cramming dragon_breath drown dry_out explosion fall falling_anvil falling_block falling_stalactite fireball fireworks fly_into_wall freeze generic_kill hot_floor in_fire in_wall indirect_magic lava lightning_bolt magic mob_attack mob_attack_no_aggro mob_projectile on_fire out_of_world outside_border player_attack player_explosion sonic_boom spit stalagmite starve sting sweet_berry_bush thorns thrown trident unattributed_fireball wither wither_skull".split_ascii_whitespace().collect::<Vec<_>>();
-    if p >= 767 {
-        names.extend(["campfire", "wind_charge"])
-    }
-    if p >= 768 {
-        names.extend(["mace_smash", "ender_pearl"])
-    }
-    if p >= 774 {
-        names.push("spear")
-    }
-    if p >= 776 {
-        names.push("sulfur_cube_hot")
-    }
-    names
-}
-
-fn chat_type(protocol: u32) -> Compound {
-    let mut entry = Compound::default();
-    for (key, translation) in [
-        ("chat", "chat.type.text"),
-        ("narration", "chat.type.text.narrate"),
-    ] {
-        let mut decoration = Compound::default();
-        decoration.string("translation_key", translation);
-        let mut parameters = vec![8, 0, 0, 0, 2];
-        parameters.extend(text("sender"));
-        parameters.extend(text("content"));
-        decoration.field(9, "parameters", parameters);
-        if protocol == 759 {
-            let mut container = Compound::default();
-            if key == "narration" {
-                container.string("priority", "chat")
+// The embedded records contain length-prefixed NBT groups for each protocol.
+fn full_data(p: u32) -> &'static [Vec<u8>] {
+    use std::{io::Read, sync::OnceLock};
+    static CACHE: [OnceLock<Vec<Vec<u8>>>; 25] = [const { OnceLock::new() }; 25];
+    CACHE[(p - 751) as usize].get_or_init(|| {
+        let mut input = &include_bytes!("registry-data.bin")[..];
+        loop {
+            let id = u16::from_be_bytes(input[..2].try_into().unwrap()) as u32;
+            let len = u32::from_be_bytes(input[2..6].try_into().unwrap()) as usize;
+            let payload = &input[6..6 + len];
+            input = &input[6 + len..];
+            if id != p {
+                continue;
             }
-            container.field(10, "decoration", decoration.end());
-            decoration = container;
+            let mut raw = Vec::new();
+            flate2::read::GzDecoder::new(payload)
+                .read_to_end(&mut raw)
+                .unwrap();
+            let mut records = vec![];
+            let mut rest = &raw[..];
+            while !rest.is_empty() {
+                let n = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+                records.push(rest[4..4 + n].to_vec());
+                rest = &rest[4 + n..];
+            }
+            return records;
         }
-        entry.field(10, key, decoration.end());
-    }
-    entry
-}
-fn trims(root: &mut Compound, p: u32) {
-    let mut material = Compound::default();
-    material.string("ingredient", "minecraft:iron_ingot");
-    material.string("asset_name", "iron");
-    material.float("item_model_index", 0.2);
-    let mut pattern = Compound::default();
-    pattern.string(
-        "template_item",
-        "minecraft:sentry_armor_trim_smithing_template",
-    );
-    pattern.string("asset_id", "minecraft:sentry");
-    pattern.field(1, "decal", [0]);
-    for (entry, name) in [(&mut pattern, "Sentry"), (&mut material, "Iron")] {
-        if p < 765 {
-            entry.string("description", &json!({"text":name}).to_string());
-        } else {
-            let mut description = Compound::default();
-            description.string("text", name);
-            entry.field(10, "description", description.end());
-        }
-    }
-    root.registry("trim_material", vec![("iron", material)]);
-    root.registry("trim_pattern", vec![("sentry", pattern)]);
+    })
 }
 fn codec(p: u32) -> Vec<u8> {
     let mut root = Compound::default();
@@ -188,24 +126,7 @@ fn codec(p: u32) -> Vec<u8> {
         root.list("dimension", vec![d]);
     } else {
         root.registry("dimension_type", vec![("overworld", dimension(p))]);
-        root.registry("worldgen/biome", vec![("plains", biome())]);
-        if p >= 759 {
-            root.registry("chat_type", vec![("chat", chat_type(p))])
-        }
-        if p >= 762 {
-            trims(&mut root, p);
-            let rows = damage_names(p)
-                .into_iter()
-                .map(|name| {
-                    let mut entry = Compound::default();
-                    entry.string("message_id", "generic");
-                    entry.string("scaling", "never");
-                    entry.float("exhaustion", 0.);
-                    (name, entry)
-                })
-                .collect();
-            root.registry("damage_type", rows);
-        }
+        root.0.extend(&full_data(p)[0]);
     }
     let mut out = vec![10];
     if p < 764 {
@@ -215,7 +136,7 @@ fn codec(p: u32) -> Vec<u8> {
     out
 }
 
-pub fn join(p: u32, max: usize) -> Vec<u8> {
+pub fn join(p: u32, max: usize, distance: u8) -> Vec<u8> {
     let mut b = 1i32.to_be_bytes().to_vec();
     if p >= 751 {
         b.push(0)
@@ -229,7 +150,7 @@ pub fn join(p: u32, max: usize) -> Vec<u8> {
         b.extend(codec(p))
     } else {
         b.extend(var(max as u32));
-        b.extend([2, 2, 1, 0, 0])
+        b.extend([distance, 2, 1, 0, 0])
     }
     if p >= 766 {
         b.push(0)
@@ -249,7 +170,7 @@ pub fn join(p: u32, max: usize) -> Vec<u8> {
         } else {
             b.extend(var(max as u32))
         }
-        b.push(2);
+        b.push(distance);
         if p >= 757 {
             b.push(2)
         }
@@ -327,7 +248,14 @@ async fn known_packs(s: &mut TcpStream, p: u32) -> io::Result<()> {
             continue;
         }
         let mut r = &answer[1..];
-        if number(&mut r).await? != 1
+        let count = number(&mut r).await?;
+        if count == 0 && r.is_empty() && p <= 775 {
+            for group in full_data(p) {
+                send(s, 7, group).await?;
+            }
+            return Ok(());
+        }
+        if count != 1
             || read_string(&mut r, 32).await? != "minecraft"
             || read_string(&mut r, 32).await? != "core"
         {

@@ -98,8 +98,7 @@ plugins = true
 help = "chat:Hello, {player}. Use /server to change servers."
 ```
 
-- Rotation uses yaw and pitch in degrees. Spawn height must be in the range 0 to 255. The server sends one chunk containing spawn.
-- Set `schematic = "room.schem"` in `[limbo]` for a gzip-compressed Sponge v2 or v3 schematic. Place the origin at the northwest corner of the spawn chunk, Y=0. Dimensions are limited to 16 × 256 × 16, with up to 4 MiB of uncompressed NBT. Supported blocks are air, stone, granite, dirt, cobblestone, oak planks and glass. Palette IDs must fit in one byte below 128. Entities, offsets, custom biomes and block entities are ignored. Unsupported blocks stop startup.
+- Rotation uses yaw and pitch in degrees. Spawn height must be in the range 0 to 255. Without a schematic the server sends one empty spawn chunk.
 - `compression_threshold` is measured in bytes. Use -1 to disable it or 0 to compress every packet from login onward on supported versions. Java Edition 1.7 uses its own chunk compression.
 - `per_ip` limits concurrent logged-in players by client address, using the forwarded address in proxy mode. Zero disables the limit. It does not count status requests. `json_logs` enables JSON lines for ready, join and leave events.
 - Command names are lowercase without the slash. Configuration replies support the same message prefixes as plugins. The server advertises configured commands from 1.13 onward. Plugin commands can be typed directly.
@@ -138,6 +137,32 @@ The [registry index](src/registries.txt) stores vanilla identifiers by protocol 
 
 Every branch push starts [Release](.github/workflows/release.yml). Each commit in the push gets separate Windows and Linux build jobs. After both pass, GitHub publishes a prerelease tagged `build-<full commit SHA>` with both archives and `SHA256SUMS`. You can run the workflow manually for a selected ref. Existing releases are preserved.
 
+### Large schematics
+
+Use a gzip-compressed Sponge v2 or v3 `.schem` file. Merge these keys into the existing `[limbo]` section. This example centers a 512 × 512 map around X=0, Z=0.
+
+```toml
+[limbo]
+spawn = [8.0, 64.0, 8.0]
+schematic = "lobby.schem"
+schematic_origin = [-256, 0, -256]
+view_distance = 6
+schematic_limit_mib = 128
+missing_block = "stone"
+```
+
+The origin is the world position of the minimum X, Y and Z corner. When omitted it defaults to the northwest corner of the spawn chunk at Y=0. Choose a spawn above the floor. The entire map must fit between Y=-64 and Y=319. Clients before 1.20.5 see only Y=0 through 255 in the limbo dimension.
+
+The server reads the map once, stores two bytes per cell and shares it across players. A 512 × 32 × 512 map takes 16 MiB for cells. Allow extra RAM during startup for decompression, NBT and palette tables. The uncompressed NBT limit is configurable from 1 to 1024 MiB. Sponge palette IDs use VarInts and up to 65,536 distinct states can be loaded. The server sends the spawn chunk first, streams nearby map chunks as players fly and unloads distant chunks. View distance is a radius of 2–32 chunks. Larger values increase bandwidth. Enable compression for large lobbies.
+
+Vanilla names and properties such as `minecraft:oak_log[axis=x]` resolve against each client's block table. Missing properties use that version's defaults. Unknown properties or values are ignored. Legacy clients use the closest available metadata. Unknown names, including blocks introduced in later versions, use `missing_block`, which must exist on all supported versions. Use `"air"` to hide them. The loader ignores embedded offsets, entities, block entity NBT (including sign text and inventories) and custom biomes. Maps are static.
+
+### Protocol data and map verification
+
+The executable embeds compact tables. Normal builds need no data downloads. To regenerate them, install `minecraft-data@3.120.0` and `prismarine-nbt` for Node.js. Run `node tests/block-tables.cjs <reports-root>` with Mojang block reports at `data-26.1/reports/blocks.json` through `data-26.4/reports/blocks.json` below that root. Run `node tests/registry-tables.cjs` to encode vanilla registry fields. These scripts use versioned protocol data from minecraft-data and Mojang reports.
+
+Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holalimbo 1.21.4 1.21.11 26.1` to decode 320 palette entries in a generated 1,024-chunk map. Set `HOLA_NO_PACK=1` to exercise clients returning an empty known-pack list. For 1.20.5 through 26.1 the server can send embedded registry data in response. The available groups vary by release and some newer variant registries are incomplete. Clients on 26.2–26.4 still need a matching core pack.
+
 ## Roadmap
 
 ### Protocol compatibility
@@ -148,14 +173,16 @@ Every branch push starts [Release](.github/workflows/release.yml). Each commit i
 - [x] Switch between two backends through Velocity 3.5.1 with 24 headless client versions from 1.13.2 through 26.1.
 - [x] Validate 26.1–26.4 packet IDs against Mojang reports and add spawn chunks and core registry identifiers.
 - [ ] Verify rendering and server switching with graphical clients across all protocol families, including 26.2–26.4.
-- [ ] Extend legacy registries and support clients without a matching core pack.
+- [x] Expand the 1.16.2–1.20.4 registries and add embedded registry data for empty pack replies through 26.1.
+- [ ] Complete variant data and support empty pack replies on 26.2–26.4.
 
 ### Proxy and player experience
 - [x] Pass through texture properties, support legacy forwarding and BungeeGuard, and accept signed Floodgate-prefixed profiles.
 - [x] Add configurable titles, action bars, boss bars and tab list headers.
-- [x] Support spawn settings, single-chunk Sponge schematics and configurable commands.
+- [x] Support spawn settings, multi-chunk Sponge v2/v3 schematics and configurable commands.
 - [x] Load Rhai plugins with join, command and leave hooks.
-- [ ] Test a live Bedrock player through Geyser and Floodgate and expand the schematic block palette.
+- [x] Resolve versioned vanilla block states and stream large maps as players move.
+- [ ] Test a live Bedrock player through Geyser and Floodgate.
 
 ### Operations
 - [x] Publish tested Windows and Linux builds with checksums.

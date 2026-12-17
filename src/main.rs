@@ -414,6 +414,9 @@ async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
         return Ok(());
     };
     let v = player.v;
+    let mut view = terrain::View::new(&server);
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_command = None;
     let mut id = 0u32;
     let mut answered = true;
@@ -424,32 +427,33 @@ async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
         tokio::pin!(pending);
         loop {
             tokio::select! {
-                biased;
-                _=tokio::time::sleep_until(deadline)=>{
-                    if !answered {return Err(ErrorKind::TimedOut.into())}
-                    id=id.wrapping_add(1);
-                    send(&mut writer,v.ping,&v.challenge(id)).await?;
-                    answered=false;
-                    deadline=Instant::now()+Duration::from_secs(if v.protocol<47 {2}else{10});
-                }
-                result=&mut pending=>{
-                    let packet=result?;
-                    if packet[0]==v.reply && packet[1..]==v.challenge(id){answered=true}
-                    if let Some(command)=v.command(&packet).await?{
-                        if last_command.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(200)){
-                            last_command=Some(Instant::now());
-                            let key=command.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                            if let Some(message)=server.options.commands.get(&key){
-                                v.output(&mut writer,&message.replace("{player}",&player.name)).await?;
-                            }
-                            for response in server.plugins.call("on_command",&player.name,v.protocol,&command){
-                                v.output(&mut writer,&response).await?;
-                            }
-                        }
-                    }
-                    break
-                }
-            }
+                           biased;
+                           _=tokio::time::sleep_until(deadline)=>{
+                               if !answered {return Err(ErrorKind::TimedOut.into())}
+                               id=id.wrapping_add(1);
+                               send(&mut writer,v.ping,&v.challenge(id)).await?;
+                               answered=false;
+                               deadline=Instant::now()+Duration::from_secs(if v.protocol<47 {2}else{10});
+                           }
+                           _=tick.tick(), if view.pending()=>{timeout(Duration::from_secs(5),view.step(&mut writer,v.protocol,&server)).await??;}
+            result=&mut pending=>{
+                               let packet=result?; if server.terrain.is_some(){view.observe(v.protocol,&packet)}
+                               if packet[0]==v.reply && packet[1..]==v.challenge(id){answered=true}
+                               if let Some(command)=v.command(&packet).await?{
+                                   if last_command.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(200)){
+                                       last_command=Some(Instant::now());
+                                       let key=command.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                                       if let Some(message)=server.options.commands.get(&key){
+                                           v.output(&mut writer,&message.replace("{player}",&player.name)).await?;
+                                       }
+                                       for response in server.plugins.call("on_command",&player.name,v.protocol,&command){
+                                           v.output(&mut writer,&response).await?;
+                                       }
+                                   }
+                               }
+                               break
+                           }
+                       }
         }
     }
 }
@@ -495,7 +499,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         guard,
         addresses: Default::default(),
         plugins: plugins::Plugins::load(cfg.limbo.plugins)?,
-        terrain: terrain::load(&cfg.limbo.schematic)?,
+        terrain: terrain::load(&cfg.limbo)?,
         options: cfg.limbo,
         max,
         slots: Semaphore::new(max),

@@ -7,6 +7,10 @@ use std::{collections::BTreeMap, path::Path};
 pub struct Options {
     pub spawn: [f64; 3],
     pub rotation: [f32; 2],
+    pub schematic_origin: Option<[i32; 3]>,
+    pub view_distance: u8,
+    pub schematic_limit_mib: u32,
+    pub missing_block: String,
     pub schematic: String,
     pub title: String,
     pub subtitle: String,
@@ -29,6 +33,10 @@ impl Default for Options {
         Self {
             spawn: [8., 64., 8.],
             rotation: [0., 0.],
+            schematic_origin: None,
+            view_distance: 2,
+            schematic_limit_mib: 128,
+            missing_block: "stone".into(),
             schematic: String::new(),
             title: String::new(),
             subtitle: String::new(),
@@ -50,7 +58,9 @@ impl Default for Options {
 }
 impl Options {
     pub fn validate(&self, modern: bool) -> io::Result<()> {
-        if !(-1..=32768).contains(&self.compression_threshold)
+        if !(2..=32).contains(&self.view_distance)
+            || !(1..=1024).contains(&self.schematic_limit_mib)
+            || !(-1..=32768).contains(&self.compression_threshold)
             || self
                 .spawn
                 .iter()

@@ -17,9 +17,10 @@ const template=readFileSync(new URL('../config.example.toml',import.meta.url),'u
 function schematic(v3){
     const root=[10,0,0]
     if(v3)root.push(...tag(10,'Schematic'))
-    for(const n of ['Width','Length','Height'])root.push(...tag(2,n),0,1)
+    for(const n of ['Width','Length','Height'])root.push(...tag(2,n),0,n==='Width'?65:1)
     if(v3)root.push(...tag(10,'Blocks'))
-    root.push(...tag(10,'Palette'),...tag(3,'minecraft:stone'),0,0,0,0,0,...tag(7,v3?'Data':'BlockData'),0,0,0,1,0,0)
+    root.push(...tag(10,'Palette'),...tag(3,'minecraft:stone'),0,0,0,0, ...tag(3,'minecraft:oak_log[axis=x]'),0,0,1,1,0,
+        ...tag(7,v3?'Data':'BlockData'),0,0,0,129, ...Array(16).fill(vi(257)).flat(),0,...Array(48).fill(vi(257)).flat(),0)
     if(v3)root.push(0,0)
     writeFileSync(file('test.schem'),gzipSync(Buffer.from(root)))
 }
@@ -72,6 +73,7 @@ per_ip = 1
 json_logs = true
 spawn = [4.0,70.0,6.0]
 schematic = "test.schem"
+schematic_origin = [-16, 0, 0]
 plugins = true
 tab_header = "Header"
 title = "Ready"
@@ -105,6 +107,18 @@ info = "chat:Connected as {player}"
         assert((await packet(2)).includes('Wait'))
         assert((await packet(2)).includes('Welcome to Hola Limbo'))
         send(0,...await packet(0))
+        const neighbors=new Set()
+        for(let i=0;i<3;i++){
+            const data=await packet(33)
+            neighbors.add(data.readInt32BE())
+            assert.equal(data.readUInt16LE(13),17*16+4)
+        }
+        assert.deepEqual(neighbors,new Set([-1,1,2]))
+        const pos=Buffer.alloc(25)
+        pos.writeDoubleBE(24)
+        pos.writeDoubleBE(70,8)
+        send(4,...pos)
+        assert.equal((await packet(33)).readInt32BE(),3)
         send(1,...str('/hello'))
         assert((await packet(69)).includes('Hello, Alex'))
         const extra=await connect(port,host)

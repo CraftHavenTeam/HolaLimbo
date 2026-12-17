@@ -69,7 +69,7 @@ impl Version {
         let options = &server.options;
         let p = self.protocol;
         let join = if p >= 735 {
-            world::join(p, max)
+            world::join(p, max, options.view_distance)
         } else {
             let mut join = 1i32.to_be_bytes().to_vec();
             join.push(if p < 47 { 1 } else { 3 });
@@ -87,7 +87,7 @@ impl Version {
             join.push(max.min(255) as u8);
             join.extend(string("flat"));
             if p >= 477 {
-                join.push(2)
+                join.push(options.view_distance)
             }
             if p >= 47 {
                 join.push(1)
@@ -110,7 +110,14 @@ impl Version {
             send(s, event, &[13, 0, 0, 0, 0]).await?;
         }
         let mut abilities = vec![7];
-        abilities.extend(0f32.to_be_bytes());
+        abilities.extend(
+            if server.terrain.is_some() {
+                0.05f32
+            } else {
+                0f32
+            }
+            .to_be_bytes(),
+        );
         abilities.extend(0.1f32.to_be_bytes());
         send(s, self.abilities, &abilities).await?;
         terrain::send_chunk(s, p, server).await?;
