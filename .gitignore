@@ -2,3 +2,6 @@
 /config.toml
 *.secret
 /dist
+/plugins/
+/node_modules/
+*.schem

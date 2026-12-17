@@ -6,7 +6,7 @@ pub struct Version {
     join: u8,
     abilities: u8,
     position: u8,
-    chat: u8,
+    pub chat: u8,
     pub ping: u8,
     pub reply: u8,
 }
@@ -34,9 +34,9 @@ impl Version {
             768 | 769 => [44, 58, 66, 115, 39, 26],
             770..=772 => [43, 57, 65, 114, 38, if protocol == 770 { 26 } else { 27 }],
             773 | 774 => [48, 62, 70, 119, 43, 27],
-            775 => [49, 64, 72, 121, 44, 28],
-            776 => [50, 65, 73, 122, 45, 28],
-            777 | 778 => [50, 65, 73, 124, 45, 28],
+            775 | 776 => [49, 64, 72, 121, 44, 28],
+            777 => [50, 65, 73, 124, 45, 28],
+            778 => [51, 66, 74, 125, 46, 28],
             _ => return None,
         };
         Some(Self {
@@ -58,7 +58,15 @@ impl Version {
         }
     }
 
-    pub async fn spawn(self, s: &mut TcpStream, max: usize, welcome: &str) -> io::Result<()> {
+    pub async fn spawn(
+        self,
+        s: &mut TcpStream,
+        server: &Server,
+        name: &str,
+        profile: &velocity::Profile,
+    ) -> io::Result<()> {
+        let max = server.max;
+        let options = &server.options;
         let p = self.protocol;
         let join = if p >= 735 {
             world::join(p, max)
@@ -94,8 +102,9 @@ impl Version {
             let event = match p {
                 765 => 32,
                 768 | 769 => 35,
-                773..=775 => 38,
-                776.. => 39,
+                773..=776 => 38,
+                777 => 39,
+                778 => 40,
                 _ => 34,
             };
             send(s, event, &[13, 0, 0, 0, 0]).await?;
@@ -104,23 +113,23 @@ impl Version {
         abilities.extend(0f32.to_be_bytes());
         abilities.extend(0.1f32.to_be_bytes());
         send(s, self.abilities, &abilities).await?;
-        if p == 47 {
-            let mut chunk = vec![0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1];
-            chunk.extend(var(12544));
-            chunk.extend([0; 10240]);
-            chunk.extend([255; 2048]);
-            chunk.extend([1; 256]);
-            send(s, 0x21, &chunk).await?;
-        }
+        terrain::send_chunk(s, p, server).await?;
         let mut pos = Vec::new();
-        for v in [8f64, 64., 8.] {
+        for v in options.spawn {
             pos.extend(v.to_be_bytes())
         }
         if p >= 768 {
             pos.insert(0, 1);
-            pos.extend([0; 36])
+            pos.extend([0; 24]);
+            for f in options.rotation {
+                pos.extend(f.to_be_bytes())
+            }
+            pos.extend([0; 4])
         } else {
-            pos.extend([0; 9]);
+            for f in options.rotation {
+                pos.extend(f.to_be_bytes())
+            }
+            pos.push(0);
             if p >= 107 {
                 pos.push(1)
             }
@@ -129,18 +138,13 @@ impl Version {
             }
         }
         send(s, self.position, &pos).await?;
-        let mut msg = string(&json!({"text":welcome,"color":"aqua"}).to_string());
-        if p >= 765 {
-            msg = vec![8];
-            msg.extend((welcome.len() as u16).to_be_bytes());
-            msg.extend(welcome.as_bytes());
+        if !server.welcome.is_empty() {
+            self.output(
+                s,
+                &format!("chat:{}", server.welcome.replace("{player}", name)),
+            )
+            .await?;
         }
-        if p >= 47 {
-            msg.push(if p >= 760 { 1 } else { 2 })
-        }
-        if (735..759).contains(&p) {
-            msg.extend([0; 16])
-        }
-        send(s, self.chat, &msg).await
+        self.present(s, server, name, profile).await
     }
 }

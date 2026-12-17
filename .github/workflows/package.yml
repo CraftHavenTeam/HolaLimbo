@@ -59,15 +59,17 @@ jobs:
       - run: cargo test --locked --release
       - run: cargo build --locked --release
       - run: node tests/smoke.mjs target/release/holalimbo${{ matrix.suffix }}
+      - run: node tests/features.mjs target/release/holalimbo${{ matrix.suffix }}
       - name: Package Linux
         if: runner.os == 'Linux'
         run: |
           mkdir package
           cp target/release/holalimbo config.example.toml README.md package/
+          cp -r examples package/
           tar -czf holalimbo-linux-x86_64.tar.gz -C package .
       - name: Package Windows
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path target/release/holalimbo.exe,config.example.toml,README.md -DestinationPath holalimbo-windows-x86_64.zip
+        run: Compress-Archive -Path target/release/holalimbo.exe,config.example.toml,README.md,examples -DestinationPath holalimbo-windows-x86_64.zip
       - name: Upload to draft
         shell: bash
         env:

@@ -16,6 +16,7 @@ versions.push(735,736,751,753,...Array.from({length:25},(_,i)=>754+i))
 function vi(n){return n<128?[n]:[(n&127)|128,...vi(n>>>7)]}
 function str(s){let b=Buffer.from(s);return [...vi(b.length),...b]}
 async function check(port,v,mode){
+    const username=mode==='floodgate'?'.Alex':'Alex'
     const socket=createConnection({host,port})
     socket.setTimeout(5000,()=>socket.destroy(new Error('timeout '+v)))
     const stream=socket.iterator({destroyOnReturn:false})
@@ -41,23 +42,24 @@ async function check(port,v,mode){
     function send(...data){socket.write(Buffer.from([...vi(data.length),...data]))}
     try{
         send(0,...vi(v),...str(host),port>>8,port&255,2)
-        send(0,...str('Alex'),...Buffer.alloc(v>=764?16:v===760?2:v>=759?1:0))
+        send(0,...str(username),...Buffer.alloc(v>=764?16:v===760?2:v>=759?1:0))
         if(mode && v<393){await packet(0);return}
         if(mode){
             const q=await packet(4)
             assert.deepEqual(q,Buffer.from([1,...str('velocity:player_info'),1]))
-            const body=Buffer.from([1,...str(host),...Buffer.alloc(16,1),...str('Alex'),0])
+            const body=Buffer.from([1,...str(host),...Buffer.alloc(16,1),...str(username),0])
             const tag=createHmac('sha256',mode==='bad'?'invalid':'test-secret').update(body).digest()
             send(2,1,1,...tag,...body)
             if(mode==='bad'){await packet(0);return}
         }
         const success=await packet(2)
-        assert(success.includes('Alex'))
+        assert(success.includes(username))
+        if(v>=776)assert.equal(success.length,16+str(username).length+1+16+Number(v===778))
         if(mode)assert(success.includes(v>=735?Buffer.alloc(16,1):'01010101-0101-0101-0101-010101010101'))
         if(v>=764){
             send(3)
             if(v>=766){
-                const q=await packet(14)
+                const q=await packet(v>=777?15:14)
                 const start=1+str('minecraft').length+str('core').length
                 send(7,1,...q.subarray(1,start+1+q[start]))
                 let count=0
@@ -76,13 +78,26 @@ async function check(port,v,mode){
             }
         }
         if(v>=735){
-            const join=await packet(null)
+            const ids=v===778?[51,40,66,97,47,74,125,46]:v===777?[50,39,65,96,46,73,124,45]:[49,38,64,94,45,72,121,44]
+            const next=async i=>{
+                const data=await packet(null)
+                if(v>=775)assert.equal(data[0],ids[i])
+                return data
+            }
+            const join=await next(0)
             assert(join.includes('minecraft:overworld'))
-            if(v>=765)assert.equal((await packet(null))[1],13)
-            assert.equal((await packet(null)).length,10)
-            assert.equal((await packet(null)).length,v>=768?62:v>=755&&v<=761?36:35)
-            assert((await packet(null)).includes('Alex'))
-            const ping=await packet(null)
+            if(v>=765)assert.equal((await next(1))[1],13)
+            assert.equal((await next(2)).length,10)
+            {
+                const center=await next(3)
+                assert.equal(center.length,3)
+                const chunk=await next(4)
+                assert(chunk.length>1000)
+                assert.equal(chunk.readBigInt64BE(1),0n)
+            }
+            assert.equal((await next(5)).length,v>=768?62:v>=755&&v<=761?36:35)
+            assert((await next(6)).includes(username))
+            const ping=await next(7)
             assert.equal(ping.readBigUInt64BE(1),1n)
             const reply=v<755?16:v<759?15:v===759||v===761?17:v<764?18:v===764?20:v===765?21:v<768?24:v<771?26:v<775?27:28
             send(reply,...ping.subarray(1))
@@ -90,7 +105,8 @@ async function check(port,v,mode){
         }
         await packet(v<=47?1:v<393?35:v<573?37:38)
         await packet(v<=47?57:v<338?43:v<393?44:v<477?46:v<573?49:50)
-        if(v===47)await packet(33)
+        if(v>=477)await packet(v<573?64:65)
+        await packet(v<=47?33:v<393?32:v<477?34:v<573?33:34)
         await packet(v<=47?8:v<338?46:v<393?47:v<477?50:v<573?53:54)
         await packet(v<=47?2:v<393||v>=573?15:14)
         const ping=v<=47?0:v<393?31:v>=477&&v<573?32:33
@@ -108,7 +124,7 @@ async function run(modern){
     probe.close()
     await once(probe,'close')
     const template=readFileSync(new URL('../config.example.toml',import.meta.url),'utf8')
-    writeFileSync(join(dir,'config.toml'),template.replace('25566',String(port)).replace('enabled = false','enabled = '+modern))
+    writeFileSync(join(dir,'config.toml'),template.replace('25566',String(port)).replace('enabled = false','enabled = '+modern).replace('floodgate_prefix = ""',modern?'floodgate_prefix = "."':'floodgate_prefix = ""'))
     writeFileSync(join(dir,'forwarding.secret'),'test-secret\r\n')
     const proc=spawn(exe,[],{cwd:dir,stdio:['ignore','pipe','inherit']})
     const exit=once(proc,'exit')
@@ -116,6 +132,7 @@ async function run(modern){
         await Promise.race([once(proc.stdout,'data'),exit.then(()=>{throw Error('startup failed')})])
         for(const v of versions)await check(port,v,modern)
         if(modern)await check(port,578,'bad')
+        if(modern)await check(port,769,'floodgate')
         console.log('OK',modern?'Velocity':'direct',versions.length)
     }finally{proc.kill();await exit}
 }

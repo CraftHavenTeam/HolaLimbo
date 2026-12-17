@@ -132,6 +132,54 @@ fn damage_names(p: u32) -> Vec<&'static str> {
     names
 }
 
+fn chat_type(protocol: u32) -> Compound {
+    let mut entry = Compound::default();
+    for (key, translation) in [
+        ("chat", "chat.type.text"),
+        ("narration", "chat.type.text.narrate"),
+    ] {
+        let mut decoration = Compound::default();
+        decoration.string("translation_key", translation);
+        let mut parameters = vec![8, 0, 0, 0, 2];
+        parameters.extend(text("sender"));
+        parameters.extend(text("content"));
+        decoration.field(9, "parameters", parameters);
+        if protocol == 759 {
+            let mut container = Compound::default();
+            if key == "narration" {
+                container.string("priority", "chat")
+            }
+            container.field(10, "decoration", decoration.end());
+            decoration = container;
+        }
+        entry.field(10, key, decoration.end());
+    }
+    entry
+}
+fn trims(root: &mut Compound, p: u32) {
+    let mut material = Compound::default();
+    material.string("ingredient", "minecraft:iron_ingot");
+    material.string("asset_name", "iron");
+    material.float("item_model_index", 0.2);
+    let mut pattern = Compound::default();
+    pattern.string(
+        "template_item",
+        "minecraft:sentry_armor_trim_smithing_template",
+    );
+    pattern.string("asset_id", "minecraft:sentry");
+    pattern.field(1, "decal", [0]);
+    for (entry, name) in [(&mut pattern, "Sentry"), (&mut material, "Iron")] {
+        if p < 765 {
+            entry.string("description", &json!({"text":name}).to_string());
+        } else {
+            let mut description = Compound::default();
+            description.string("text", name);
+            entry.field(10, "description", description.end());
+        }
+    }
+    root.registry("trim_material", vec![("iron", material)]);
+    root.registry("trim_pattern", vec![("sentry", pattern)]);
+}
 fn codec(p: u32) -> Vec<u8> {
     let mut root = Compound::default();
     if p < 751 {
@@ -142,9 +190,10 @@ fn codec(p: u32) -> Vec<u8> {
         root.registry("dimension_type", vec![("overworld", dimension(p))]);
         root.registry("worldgen/biome", vec![("plains", biome())]);
         if p >= 759 {
-            root.registry("chat_type", vec![])
+            root.registry("chat_type", vec![("chat", chat_type(p))])
         }
         if p >= 762 {
+            trims(&mut root, p);
             let rows = damage_names(p)
                 .into_iter()
                 .map(|name| {
@@ -191,7 +240,9 @@ pub fn join(p: u32, max: usize) -> Vec<u8> {
         b.extend(string(WORLD))
     }
     b.extend(string(WORLD));
-    b.extend([0; 8]);
+    if p < 778 {
+        b.extend([0; 8]);
+    }
     if p < 764 {
         if p < 751 {
             b.push(max.min(255) as u8)
@@ -206,7 +257,10 @@ pub fn join(p: u32, max: usize) -> Vec<u8> {
     } else {
         b.extend([3, 255])
     }
-    b.extend([0, 1]);
+    if p < 778 {
+        b.push(0)
+    }
+    b.push(1);
     if p >= 759 {
         b.push(0)
     }
@@ -219,13 +273,13 @@ pub fn join(p: u32, max: usize) -> Vec<u8> {
     if p >= 766 {
         b.push(0)
     }
+    if p >= 776 {
+        b.push(0)
+    }
     b
 }
 
 pub async fn configure(s: &mut TcpStream, p: u32) -> io::Result<()> {
-    if frame(s).await? != [3] {
-        return Err(invalid());
-    }
     let finish = if p < 766 {
         send(s, 5, &codec(p)).await?;
         2
@@ -265,7 +319,7 @@ async fn known_packs(s: &mut TcpStream, p: u32) -> io::Result<()> {
         query.extend(string("core"));
         query.extend(string(v))
     }
-    send(s, 14, &query).await?;
+    send(s, if p >= 777 { 15 } else { 14 }, &query).await?;
     let mut accepted = false;
     for _ in 0..32 {
         let answer = frame(s).await?;
@@ -287,60 +341,49 @@ async fn known_packs(s: &mut TcpStream, p: u32) -> io::Result<()> {
         return Err(invalid());
     }
     // Omit entry contents only after the client confirmed its built-in pack.
-    let mut groups = vec![
-        ("dimension_type", vec!["overworld"]),
-        ("worldgen/biome", vec!["plains"]),
-        ("damage_type", damage_names(p)),
-        ("chat_type", vec!["chat"]),
-        ("wolf_variant", vec!["pale"]),
-        ("banner_pattern", vec!["base"]),
-        ("trim_material", vec!["iron"]),
-        ("trim_pattern", vec!["sentry"]),
-    ];
-    if p >= 767 {
-        groups.extend([
-            ("painting_variant", vec!["kebab"]),
-            ("jukebox_song", vec!["cat"]),
-        ])
-    }
-    if p >= 770 {
-        groups.extend([
-            ("wolf_sound_variant", vec!["classic"]),
-            ("cat_variant", vec!["tabby"]),
-            ("frog_variant", vec!["temperate"]),
-            ("cow_variant", vec!["temperate"]),
-            ("chicken_variant", vec!["temperate"]),
-            ("pig_variant", vec!["temperate"]),
-        ])
-    }
-    if p >= 774 {
-        groups.extend([
-            (
-                "timeline",
-                vec!["day", "early_game", "moon", "villager_schedule"],
-            ),
-            ("zombie_nautilus_variant", vec!["temperate"]),
-        ])
-    }
-    if p >= 775 {
-        groups.push(("world_clock", vec!["overworld", "the_end"]));
-        for k in [
-            "cat_sound_variant",
-            "chicken_sound_variant",
-            "cow_sound_variant",
-            "pig_sound_variant",
-        ] {
-            groups.push((k, vec!["classic"]))
-        }
-    }
-    for (registry, names) in groups {
-        let mut data = string(&format!("minecraft:{registry}"));
-        data.extend(var(names.len() as u32));
-        for name in names {
-            data.extend(string(&format!("minecraft:{name}")));
-            data.push(0)
-        }
-        send(s, 7, &data).await?;
+    for data in registries(p) {
+        send(s, 7, data).await?;
     }
     Ok(())
+}
+
+// Vanilla clients resolve these identifiers from the negotiated built-in pack.
+// Encode once per protocol and share the immutable packets across connections.
+fn registries(p: u32) -> &'static [Vec<u8>] {
+    use std::sync::OnceLock;
+    static CACHE: [OnceLock<Vec<Vec<u8>>>; 13] = [const { OnceLock::new() }; 13];
+    CACHE[(p - 766) as usize].get_or_init(|| {
+        include_str!("registries.txt")
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_ascii_whitespace();
+                let min = fields.next()?.parse::<u32>().ok()?;
+                let max = fields.next()?.parse::<u32>().ok()?;
+                if !(min..=max).contains(&p) {
+                    return None;
+                }
+                let registry = fields.next()?;
+                let mut data = string(&format!("minecraft:{registry}"));
+                data.extend(var(fields.clone().count() as u32));
+                for id in fields {
+                    data.extend(string(&format!("minecraft:{id}")));
+                    data.push(0);
+                }
+                Some(data)
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn every_core_pack_has_a_world() {
+    for p in 766..=778 {
+        let groups = registries(p);
+        assert!(groups.len() >= 8);
+        assert!(groups[0].starts_with(&string("minecraft:dimension_type")));
+        assert!(groups
+            .iter()
+            .any(|g| g.starts_with(&string("minecraft:worldgen/biome"))));
+        assert!(groups.iter().all(|g| g.len() < 32768));
+    }
 }

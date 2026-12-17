@@ -4,7 +4,7 @@
 
 Hola Limbo is an independent Minecraft Java Edition waiting server written in Rust. It keeps players connected in an empty world while a proxy routes them to another server. It does not simulate gameplay or save a world.
 
-**Experimental.** The packet handlers target 53 protocol IDs from 1.7.2 through 26.4. Synthetic TCP tests cover login and keep-alive traffic. They cannot confirm that every vanilla client loads the world. Registry data is minimal, especially in recent versions. Snapshots and Bedrock are outside the current test matrix.
+**Experimental.** The server targets 53 Java Edition protocols from 1.7.2 through 26.4. The test suite includes packet tests, independent headless clients and Velocity switching. Graphical vanilla clients and native Bedrock connections have not been verified. Snapshots are outside the test matrix.
 
 ## Run a build
 
@@ -50,6 +50,66 @@ secret_file = "/srv/velocity/forwarding.secret"
 
 Restart both processes and use `/server limbo` through the proxy. Modern forwarding requires protocol 1.13 or newer. The backend checks the HMAC-SHA256 signature and player name. It rejects invalid signatures and older protocols. Never commit the secret. See [Velocity forwarding documentation](https://docs.papermc.io/velocity/player-information-forwarding/).
 
+## Write a plugin
+
+1. Set `plugins = true` under `[limbo]` in `config.toml`. On older installations add the section if it is missing.
+2. Create a `plugins` directory inside the working directory. Copy [hello.rhai](examples/hello.rhai) into it.
+3. Restart the server and type `/hello` or `/protocol` in chat.
+
+Plugins use Rhai scripts. Java plugin jars and Bukkit APIs are unsupported. No Rust rebuild is required. This is a complete command plugin you can save as `plugins/version.rhai`.
+
+```rhai
+fn on_command(player, protocol, command) {
+    if command == "version" {
+        return "chat:" + player + ", your protocol is " + protocol.to_string();
+    }
+    ""
+}
+```
+
+| Optional hook | Third argument | Result |
+| --- | --- | --- |
+| `on_join(player, protocol, uuid)` | Player UUID | One message for the joining player |
+| `on_command(player, protocol, command)` | Command including arguments, without the slash | One reply for the sender |
+| `on_leave(player, protocol, uuid)` | Player UUID | Return an empty string. Use `print()` for logging |
+
+Each handler returns a string. Use `chat:`, `action:`, `title:` or `subtitle:` to select the destination. An empty string sends nothing. Handlers run in filename order with fresh scopes. All matching scripts can respond. Command events are limited to one every 200 ms per player. Runtime errors are logged. A syntax error stops startup and identifies the file. Use trusted local scripts only. Module imports are disabled and each call has a 20,000-operation limit.
+
+## Customize the waiting room
+
+Merge these values into the existing sections. Leave text fields empty to disable them. The action bar appears once on join. Boss bars require Java Edition 1.9 or newer. Titles and TAB headers start at 1.8.
+
+```toml
+[limbo]
+spawn = [8.0, 64.0, 8.0]
+rotation = [90.0, 0.0]
+title = "Welcome, {player}"
+subtitle = "Please wait"
+action_bar = "Connecting..."
+boss_bar = "Waiting room"
+tab_header = "Hola Limbo"
+tab_footer = "Protocol {protocol}"
+compression_threshold = 256
+per_ip = 3
+json_logs = true
+plugins = true
+
+[limbo.commands]
+help = "chat:Hello, {player}. Use /server to change servers."
+```
+
+- Rotation uses yaw and pitch in degrees. Spawn height must be in the range 0 to 255. The server sends one chunk containing spawn.
+- Set `schematic = "room.schem"` in `[limbo]` for a gzip-compressed Sponge v2 or v3 schematic. Place the origin at the northwest corner of the spawn chunk, Y=0. Dimensions are limited to 16 × 256 × 16, with up to 4 MiB of uncompressed NBT. Supported blocks are air, stone, granite, dirt, cobblestone, oak planks and glass. Palette IDs must fit in one byte below 128. Entities, offsets, custom biomes and block entities are ignored. Unsupported blocks stop startup.
+- `compression_threshold` is measured in bytes. Use -1 to disable it or 0 to compress every packet from login onward on supported versions. Java Edition 1.7 uses its own chunk compression.
+- `per_ip` limits concurrent logged-in players by client address, using the forwarded address in proxy mode. Zero disables the limit. It does not count status requests. `json_logs` enables JSON lines for ready, join and leave events.
+- Command names are lowercase without the slash. Configuration replies support the same message prefixes as plugins. The server advertises configured commands from 1.13 onward. Plugin commands can be typed directly.
+
+## Other proxy setups
+
+For legacy BungeeCord forwarding, turn off `velocity.enabled` and set `legacy = true` and `trusted_proxies = ["127.0.0.1"]` under `[limbo]`. Use exact proxy IP addresses and keep the backend isolated. For BungeeGuard set `bungeeguard_file = "guard.secret"` to a file containing the shared token alone. An invalid or missing token is rejected when the file is configured. Signed texture properties are passed through to clients that support profiles.
+
+For [Floodgate on Velocity](https://geysermc.org/wiki/floodgate/setup/proxy-servers/), use modern forwarding and set `limbo.floodgate_prefix` to the proxy's punctuation prefix, for example `"."`. This accepts prefixed names in signed profiles. Bedrock translation and authentication stay on the proxy. There is no backend Floodgate API or decryption of standalone Floodgate payloads.
+
 ## Build and test
 
 Install stable Rust and Node.js 20 or newer. Node.js is only required for the TCP tests.
@@ -58,9 +118,23 @@ Install stable Rust and Node.js 20 or newer. Node.js is only required for the TC
 cargo test --locked --release
 cargo build --locked --release
 node tests/smoke.mjs target/release/holalimbo
+node tests/features.mjs target/release/holalimbo
+node tests/load.mjs target/release/holalimbo 100 60
 ```
 
 On Windows append `.exe` to the binary path. Adjust the path if you set `CARGO_TARGET_DIR`. The test starts isolated local processes and checks direct login, signed profiles, rejection paths and packet exchange.
+
+The load test runs on loopback and samples server working set on Windows or RSS on Linux. To repeat independent client checks, install the optional test dependencies in a disposable checkout.
+
+```sh
+npm install --no-save --ignore-scripts minecraft-protocol@1.68.0 prismarine-chunk@1.41.0 vec3
+node tests/clients.cjs target/release/holalimbo
+node tests/switch.cjs target/release/holalimbo /path/to/velocity.jar /path/to/default-velocity.toml
+```
+
+The switch test uses Java 21, Velocity 3.5.1 and the default TOML from its jar. It starts two temporary backends and a loopback-only offline proxy on ports 39565–39567. The headless client advertises the vanilla core pack. This checks packet decoding and does not render a world.
+
+The [registry index](src/registries.txt) stores vanilla identifiers by protocol range. To regenerate it, run `node tests/registry-ids.cjs <data-directory>` with mcmeta summaries named `ids-<version>.json` for 1.20.6–1.21.11 and extracted Mojang jars at `versions/<version>/server-<version>.jar` for 26.x. The exact version list is in the script. No jars are included in the distribution.
 
 Every branch push starts [Release](.github/workflows/release.yml). Each commit in the push gets separate Windows and Linux build jobs. After both pass, GitHub publishes a prerelease tagged `build-<full commit SHA>` with both archives and `SHA256SUMS`. You can run the workflow manually for a selected ref. Existing releases are preserved.
 
@@ -70,17 +144,24 @@ Every branch push starts [Release](.github/workflows/release.yml). Each commit i
 - [x] Implement server list ping, login, capacity limits and keep-alive.
 - [x] Add TOML settings and signed Velocity forwarding.
 - [x] Exercise 53 protocol IDs with a synthetic TCP client.
-- [ ] Verify world loading, reconnects and server switching with real clients across each protocol family.
-- [ ] Complete registry and chunk data and validate the 26.x packet mappings.
+- [x] Check world packets and reconnects with independent headless clients from 1.7 through 26.1.
+- [x] Switch between two backends through Velocity 3.5.1 with 24 headless client versions from 1.13.2 through 26.1.
+- [x] Validate 26.1–26.4 packet IDs against Mojang reports and add spawn chunks and core registry identifiers.
+- [ ] Verify rendering and server switching with graphical clients across all protocol families, including 26.2–26.4.
+- [ ] Extend legacy registries and support clients without a matching core pack.
 
 ### Proxy and player experience
-- [ ] Preserve forwarded skins and support legacy forwarding, BungeeGuard and Floodgate.
-- [ ] Add configurable titles, action bars, boss bars and tab list headers.
-- [ ] Support spawn settings, schematic loading and configurable commands.
+- [x] Pass through texture properties, support legacy forwarding and BungeeGuard, and accept signed Floodgate-prefixed profiles.
+- [x] Add configurable titles, action bars, boss bars and tab list headers.
+- [x] Support spawn settings, single-chunk Sponge schematics and configurable commands.
+- [x] Load Rhai plugins with join, command and leave hooks.
+- [ ] Test a live Bedrock player through Geyser and Floodgate and expand the schematic block palette.
 
 ### Operations
 - [x] Publish tested Windows and Linux builds with checksums.
-- [ ] Add compression controls, connection limits per address and structured logging.
-- [ ] Measure memory usage and connection stability under sustained load.
+- [x] Add compression controls, concurrent player limits per address and structured logging.
+- [x] Measure working set and keep-alive stability with 100 local connections for 60 seconds.
+
+On one Windows loopback run using protocol 47, 100 clients stayed connected for 60 seconds with no drops. Server working set rose from 7.2 MB at startup to 11.1 MB at the first sample and stayed near that value. This short check does not measure production capacity.
 
 Protocol references include the [Minecraft Wiki](https://minecraft.wiki/w/Java_Edition_protocol/Packets), [minecraft-data](https://github.com/PrismarineJS/minecraft-data) and [mcmeta](https://github.com/misode/mcmeta).

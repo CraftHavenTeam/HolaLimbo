@@ -1,4 +1,8 @@
+mod compression;
+mod display;
 mod play;
+mod plugins;
+mod terrain;
 mod velocity;
 mod world;
 use play::Version;
@@ -12,6 +16,8 @@ struct Config {
     motd: String,
     welcome: String,
     velocity: Velocity,
+    #[serde(default)]
+    limbo: plugins::Options,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +50,11 @@ mod tests {
             motd: "Hola".into(),
             key: None,
             welcome: "Hola".into(),
+            options: Default::default(),
+            plugins: plugins::Plugins::load(false).unwrap(),
+            addresses: Default::default(),
+            guard: None,
+            terrain: None,
         });
         let mut player = connect(server.clone(), 2).await;
         send(&mut player, 0, &string("Steve")).await.unwrap();
@@ -92,6 +103,11 @@ use tokio::{
 };
 
 struct Server {
+    options: plugins::Options,
+    plugins: plugins::Plugins,
+    guard: Option<Vec<u8>>,
+    terrain: Option<terrain::Schematic>,
+    addresses: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>,
     slots: Semaphore,
     max: usize,
     motd: String,
@@ -151,13 +167,13 @@ async fn frame(s: &mut (impl AsyncReadExt + Unpin)) -> io::Result<Vec<u8>> {
     }
     let mut buf = vec![0; len as usize];
     s.read_exact(&mut buf).await?;
-    Ok(buf)
+    compression::decode(buf).await
 }
 
 async fn send(s: &mut (impl AsyncWriteExt + Unpin), id: u8, body: &[u8]) -> io::Result<()> {
-    let mut packet = var(body.len() as u32 + 1);
-    packet.push(id);
-    packet.extend(body);
+    let data = compression::encode([&[id][..], body].concat())?;
+    let mut packet = var(data.len() as u32);
+    packet.extend(data);
     timeout(Duration::from_secs(5), s.write_all(&packet)).await?
 }
 
@@ -179,17 +195,52 @@ fn format_uuid(id: u128) -> String {
     )
 }
 
-async fn login<'a>(
-    s: &mut TcpStream,
+struct Player<'a> {
+    _slot: tokio::sync::SemaphorePermit<'a>,
     server: &'a Server,
-) -> io::Result<Option<(tokio::sync::SemaphorePermit<'a>, Version)>> {
+    ip: std::net::IpAddr,
+    name: String,
+    id: String,
+    v: Version,
+    joined: bool,
+}
+impl Drop for Player<'_> {
+    fn drop(&mut self) {
+        if self.server.options.per_ip > 0 {
+            let mut counts = self.server.addresses.lock().unwrap();
+            if let Some(n) = counts.get_mut(&self.ip) {
+                *n -= 1;
+                if *n == 0 {
+                    counts.remove(&self.ip);
+                }
+            }
+        }
+        if self.joined {
+            self.server
+                .plugins
+                .call("on_leave", &self.name, self.v.protocol, &self.id);
+            self.log("leave");
+        }
+    }
+}
+impl Player<'_> {
+    fn log(&self, event: &str) {
+        if self.server.options.json_logs {
+            println!(
+                "{}",
+                json!({"event":event,"name":self.name,"protocol":self.v.protocol,"online":self.server.max-self.server.slots.available_permits()-usize::from(event=="leave")})
+            )
+        }
+    }
+}
+async fn login<'a>(s: &mut TcpStream, server: &'a Server) -> io::Result<Option<Player<'a>>> {
     let packet = frame(s).await?;
     let mut r = &packet[..];
     if number(&mut r).await? != 0 {
         return Err(invalid());
     }
     let protocol = number(&mut r).await?;
-    read_string(&mut r, 1020).await?;
+    let host = read_string(&mut r, 32767).await?;
     r.read_u16().await?;
     match number(&mut r).await? {
         1 => {
@@ -217,16 +268,28 @@ async fn login<'a>(
         return Err(invalid());
     }
     let name = read_string(&mut r, 16).await?;
-    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+    let username = name
+        .strip_prefix(&server.options.floodgate_prefix)
+        .unwrap_or(&name);
+    if username.is_empty()
+        || !username
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
         return Err(invalid());
     }
     let Some(version) = Version::find(protocol) else {
         reject(s, "Please use Minecraft Java 1.7.2–26.4.").await?;
         return Ok(None);
     };
-    let identity = if let Some(key) = &server.key {
+    let peer = s.peer_addr()?.ip();
+    let profile_data = if let Some(key) = &server.key {
         if protocol < 393 {
-            reject(s, "Velocity modern forwarding requires Java Edition 1.13 or later.").await?;
+            reject(
+                s,
+                "Velocity modern forwarding requires Java Edition 1.13 or later.",
+            )
+            .await?;
             return Ok(None);
         }
         match velocity::authenticate(s, key, &name).await {
@@ -236,13 +299,49 @@ async fn login<'a>(
                 return Ok(None);
             }
         }
+    } else if server.options.legacy {
+        if !server.options.trusted_proxies.contains(&peer) {
+            return Err(invalid());
+        }
+        velocity::legacy(&host, server.guard.as_deref())?
     } else {
-        uuid(&name)
+        velocity::Profile {
+            id: uuid(&name),
+            properties: vec![],
+            ip: peer,
+        }
     };
     let Ok(slot) = server.slots.try_acquire() else {
         reject(s, "The limbo server is full.").await?;
         return Ok(None);
     };
+    let ip = profile_data.ip;
+    if server.options.per_ip > 0 {
+        let allowed = {
+            let mut counts = server.addresses.lock().unwrap();
+            let count = counts.entry(ip).or_default();
+            if *count >= server.options.per_ip {
+                false
+            } else {
+                *count += 1;
+                true
+            }
+        };
+        if !allowed {
+            reject(s, "Too many players from this address.").await?;
+            return Ok(None);
+        }
+    }
+    let mut player = Player {
+        _slot: slot,
+        server,
+        ip,
+        name: name.clone(),
+        id: profile_data.id.clone(),
+        v: version,
+        joined: false,
+    };
+    let identity = profile_data.id.clone();
     let id = if protocol == 4 {
         identity.replace('-', "")
     } else {
@@ -258,29 +357,64 @@ async fn login<'a>(
     };
     profile.extend(string(&name));
     if protocol >= 759 {
-        profile.push(0)
+        profile.extend(profile_data.textures())
     }
     if (766..=767).contains(&protocol) {
         profile.push(0)
     }
+    let limit = server.options.compression_threshold;
+    if protocol >= 776 {
+        let mut session_id = [0; 16];
+        getrandom::fill(&mut session_id)
+            .map_err(|_| io::Error::other("Session ID generation failed"))?;
+        session_id[6] = (session_id[6] & 15) | 64;
+        session_id[8] = (session_id[8] & 63) | 128;
+        profile.extend(session_id);
+    }
+    if protocol == 778 {
+        profile.push(if limit >= 0 { 2 } else { 0 })
+    }
+    if protocol >= 47 && limit >= 0 {
+        send(s, 3, &var(limit as u32)).await?;
+        if protocol < 778 {
+            compression::LIMIT.with(|l| l.set(Some(limit as usize)));
+        }
+    }
     send(s, 2, &profile).await?;
     if protocol >= 764 {
+        if frame(s).await? != [3] {
+            return Err(invalid());
+        }
+        // 26.4 enables negotiated options only after Login Acknowledged.
+        if protocol == 778 && limit >= 0 {
+            compression::LIMIT.with(|l| l.set(Some(limit as usize)))
+        }
         world::configure(s, protocol).await?
     }
-    version
-        .spawn(s, server.max, &server.welcome.replace("{player}", &name))
-        .await?;
-    Ok(Some((slot, version)))
+    version.spawn(s, server, &name, &profile_data).await?;
+    player.joined = true;
+    player.log("join");
+    for response in server.plugins.call("on_join", &name, protocol, &player.id) {
+        version.output(s, &response).await?
+    }
+    Ok(Some(player))
 }
 
 async fn reject(s: &mut TcpStream, message: &str) -> io::Result<()> {
     send(s, 0, &string(&json!({"text":message}).to_string())).await
 }
 
-async fn session(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
-    let Some((_slot, v)) = timeout(Duration::from_secs(10), login(&mut s, &server)).await?? else {
+async fn session(s: TcpStream, server: Arc<Server>) -> io::Result<()> {
+    compression::LIMIT
+        .scope(std::cell::Cell::new(None), connected(s, server))
+        .await
+}
+async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
+    let Some(player) = timeout(Duration::from_secs(15), login(&mut s, &server)).await?? else {
         return Ok(());
     };
+    let v = player.v;
+    let mut last_command = None;
     let mut id = 0u32;
     let mut answered = true;
     let mut deadline = Instant::now();
@@ -301,6 +435,18 @@ async fn session(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
                 result=&mut pending=>{
                     let packet=result?;
                     if packet[0]==v.reply && packet[1..]==v.challenge(id){answered=true}
+                    if let Some(command)=v.command(&packet).await?{
+                        if last_command.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(200)){
+                            last_command=Some(Instant::now());
+                            let key=command.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                            if let Some(message)=server.options.commands.get(&key){
+                                v.output(&mut writer,&message.replace("{player}",&player.name)).await?;
+                            }
+                            for response in server.plugins.call("on_command",&player.name,v.protocol,&command){
+                                v.output(&mut writer,&response).await?;
+                            }
+                        }
+                    }
                     break
                 }
             }
@@ -332,7 +478,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    cfg.limbo.validate(cfg.velocity.enabled)?;
+    let guard = if cfg.limbo.bungeeguard_file.is_empty() {
+        None
+    } else {
+        let token = std::fs::read_to_string(&cfg.limbo.bungeeguard_file)?
+            .trim()
+            .as_bytes()
+            .to_vec();
+        if token.is_empty() {
+            return Err("Empty BungeeGuard token".into());
+        }
+        Some(token)
+    };
     let server = Arc::new(Server {
+        guard,
+        addresses: Default::default(),
+        plugins: plugins::Plugins::load(cfg.limbo.plugins)?,
+        terrain: terrain::load(&cfg.limbo.schematic)?,
+        options: cfg.limbo,
         max,
         slots: Semaphore::new(max),
         motd: cfg.motd,
@@ -340,11 +504,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         welcome: cfg.welcome,
     });
     let listener = TcpListener::bind(&cfg.bind).await?;
-    println!(
-        "Hola Limbo | {} | Velocity Modern = {}",
-        listener.local_addr()?,
-        cfg.velocity.enabled
-    );
+    if server.options.json_logs {
+        println!(
+            "{}",
+            json!({"event":"ready","address":listener.local_addr()?.to_string(),"velocity":cfg.velocity.enabled})
+        )
+    } else {
+        println!(
+            "Hola Limbo | {} | Velocity Modern = {}",
+            listener.local_addr()?,
+            cfg.velocity.enabled
+        );
+    }
     let connections = Arc::new(Semaphore::new(max + 64));
     loop {
         let (s, _) = listener.accept().await?;

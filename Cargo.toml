@@ -11,3 +11,7 @@ hmac = "0.12"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+flate2 = "1"
+fastnbt = "2"
+getrandom = "0.4"
+rhai = { version = "1", features = ["sync", "no_module"] }

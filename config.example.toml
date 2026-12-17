@@ -6,3 +6,25 @@ welcome = "Welcome, {player}!"
 [velocity]
 enabled = false
 secret_file = "forwarding.secret"
+
+[limbo]
+spawn = [8.0, 64.0, 8.0]
+rotation = [0.0, 0.0]
+schematic = ""
+title = ""
+subtitle = ""
+action_bar = ""
+boss_bar = ""
+tab_header = ""
+tab_footer = ""
+compression_threshold = -1
+per_ip = 0
+json_logs = false
+plugins = false
+legacy = false
+trusted_proxies = []
+bungeeguard_file = ""
+floodgate_prefix = ""
+
+[limbo.commands]
+# help = "chat:Welcome, {player}!"
