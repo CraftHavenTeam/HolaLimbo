@@ -2,6 +2,7 @@ mod compression;
 mod display;
 mod play;
 mod plugins;
+mod signs;
 mod terrain;
 mod velocity;
 mod world;

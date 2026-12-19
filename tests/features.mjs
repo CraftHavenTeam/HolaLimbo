@@ -19,8 +19,15 @@ function schematic(v3){
     if(v3)root.push(...tag(10,'Schematic'))
     for(const n of ['Width','Length','Height'])root.push(...tag(2,n),0,n==='Width'?65:1)
     if(v3)root.push(...tag(10,'Blocks'))
-    root.push(...tag(10,'Palette'),...tag(3,'minecraft:stone'),0,0,0,0, ...tag(3,'minecraft:oak_log[axis=x]'),0,0,1,1,0,
-        ...tag(7,v3?'Data':'BlockData'),0,0,0,129, ...Array(16).fill(vi(257)).flat(),0,...Array(48).fill(vi(257)).flat(),0)
+    root.push(...tag(10,'Palette'),...tag(3,'minecraft:stone'),0,0,0,0, ...tag(3,'minecraft:oak_log[axis=x]'),0,0,1,1, ...tag(3,'minecraft:oak_sign[rotation=0]'),0,0,0,1,0,
+        ...tag(7,v3?'Data':'BlockData'),0,0,0,128, ...Array(16).fill(vi(257)).flat(),0,1,...Array(47).fill(vi(257)).flat())
+    const text=s=>[0,s.length,...Buffer.from(s)]
+    root.push(...tag(9,'BlockEntities'),10,0,0,0,1,...tag(8,'Id'),...text('minecraft:sign'),
+        ...tag(11,'Pos'),0,0,0,3,0,0,0,17,0,0,0,0,0,0,0,0)
+    if(v3)root.push(...tag(10,'Data'),...tag(10,'front_text'),...tag(9,'messages'),8,0,0,0,4,
+        ...text('Hola'),...text(''),...text(''),...text(''),0,0)
+    else root.push(...tag(8,'Text1'),...text(JSON.stringify({text:'Hola',clickEvent:{action:'run_command',value:'/example'}})))
+    root.push(0,0)
     if(v3)root.push(0,0)
     writeFileSync(file('test.schem'),gzipSync(Buffer.from(root)))
 }
@@ -99,6 +106,10 @@ info = "chat:Connected as {player}"
         await packet(57)
         const chunk=await packet(33)
         assert.equal(chunk.readUInt16LE(13),16)
+        assert.equal(chunk.readUInt16LE(15),63*16)
+        const sign=await packet(51)
+        assert.equal(sign.readBigUInt64BE(),1n<<38n)
+        assert.deepEqual(JSON.parse(sign.subarray(9,9+sign[8]).toString()),{text:'Hola'})
         assert.equal((await packet(8)).readDoubleBE(8),70)
         await packet(2)
         if(legacy)assert((await packet(56)).includes('skin'))

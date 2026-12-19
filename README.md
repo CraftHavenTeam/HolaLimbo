@@ -155,7 +155,7 @@ The origin is the world position of the minimum X, Y and Z corner. When omitted 
 
 The server reads the map once, stores two bytes per cell and shares it across players. A 512 × 32 × 512 map takes 16 MiB for cells. Allow extra RAM during startup for decompression, NBT and palette tables. The uncompressed NBT limit is configurable from 1 to 1024 MiB. Sponge palette IDs use VarInts and up to 65,536 distinct states can be loaded. The server sends the spawn chunk first, streams nearby map chunks as players fly and unloads distant chunks. View distance is a radius of 2–32 chunks. Larger values increase bandwidth. Enable compression for large lobbies.
 
-Vanilla names and properties such as `minecraft:oak_log[axis=x]` resolve against each client's block table. Missing properties use that version's defaults. Unknown properties or values are ignored. Legacy clients use the closest available metadata. Unknown names, including blocks introduced in later versions, use `missing_block`, which must exist on all supported versions. Use `"air"` to hide them. The loader ignores embedded offsets, entities, block entity NBT (including sign text and inventories) and custom biomes. Maps are static.
+Vanilla names and properties such as `minecraft:oak_log[axis=x]` resolve against each client's block table. Missing properties use that version's defaults. Unknown properties or values are ignored. Legacy clients use the closest available metadata. Unknown names, including blocks introduced in later versions, use `missing_block`, which must exist on all supported versions. Use `"air"` to hide them. The loader reads plain sign text from Sponge v2 and v3 block entities. Clients before 1.20 receive the front face only. Hanging signs and back faces require 1.20 or later. Formatting, click events, inventories, other block entity data, embedded offsets, entities and custom biomes are ignored. Maps are static.
 
 ### Protocol data and map verification
 
@@ -183,6 +183,8 @@ Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holal
 - [x] Load Rhai plugins with join, command and leave hooks.
 - [x] Resolve versioned vanilla block states and stream large maps as players move.
 - [x] Decode the spawn palette in a 512 × 32 × 512 map with 13 headless client versions from 1.13.2 through 26.1.
+- [x] Show plain text on schematic signs and send both faces to compatible clients.
+- [ ] Add more block entity types and inventory previews.
 - [ ] Test a live Bedrock player through Geyser and Floodgate.
 
 ### Operations

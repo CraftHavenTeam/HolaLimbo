@@ -45,10 +45,13 @@ async function check(version,port){
           const chunk=new Chunk({minY:modern?-64:0,worldHeight:modern?384:256})
           chunk.load(packet.chunkData,packet.bitMap,true,true)
           if(fixture && packet.x===0 && packet.z===0){
+            const signs=JSON.stringify(packet.blockEntities)
+            if(!signs?.includes('Hola front_text'))throw Error('Missing sign text')
+            if(require('minecraft-data')(version).version.version>=763&&!signs.includes('Hola back_text'))throw Error('Missing back text')
             const table=require('minecraft-data')(version).blocksByName
             for(const [i,b] of fixture.entries()){
               const pos=new (require('vec3').Vec3)(i%16,i>>8,(i>>4)%16)
-              const alias={short_grass:'grass',dirt_path:'grass_path',water_cauldron:'cauldron'}[b.name]
+              const alias=b.name.endsWith('_wall_sign')?'wall_sign':b.name.endsWith('_sign')&&!b.name.endsWith('hanging_sign')?'sign':{short_grass:'grass',dirt_path:'grass_path',water_cauldron:'cauldron'}[b.name]
               const expected=(table[b.name]??table[alias]??table.stone).defaultState
               if(chunk.getBlockStateId(pos)!==expected)throw Error('Wrong state for '+b.name+' at '+pos+' got '+chunk.getBlockStateId(pos))
             }

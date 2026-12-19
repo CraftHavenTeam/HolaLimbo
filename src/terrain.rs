@@ -11,6 +11,8 @@ struct Volume {
     length: u16,
     #[serde(default)]
     palette: HashMap<String, u32>,
+    #[serde(default)]
+    block_entities: Vec<HashMap<String, fastnbt::Value>>,
     block_data: Option<ByteArray>,
     blocks: Option<Blocks>,
 }
@@ -18,6 +20,8 @@ struct Volume {
 #[serde(rename_all = "PascalCase")]
 struct Blocks {
     palette: HashMap<String, u32>,
+    #[serde(default)]
+    block_entities: Vec<HashMap<String, fastnbt::Value>>,
     data: ByteArray,
 }
 #[derive(Deserialize)]
@@ -56,6 +60,10 @@ impl<'a> State<'a> {
     }
     fn alias(&self) -> &str {
         match self.name {
+            "sign" => "oak_sign",
+            "wall_sign" => "oak_wall_sign",
+            n if n.ends_with("_wall_sign") => "wall_sign",
+            n if n.ends_with("_sign") && !n.ends_with("hanging_sign") => "sign",
             "short_grass" => "grass",
             "grass" => "short_grass",
             "dirt_path" => "grass_path",
@@ -191,6 +199,7 @@ fn resolve(
 }
 
 pub struct Schematic {
+    signs: signs::Index,
     origin: [i32; 3],
     size: [usize; 3],
     cells: Vec<u16>,
@@ -256,6 +265,7 @@ pub fn load(opts: &plugins::Options) -> io::Result<Option<Schematic>> {
         Some(b) => b,
         None => Blocks {
             palette: v.palette,
+            block_entities: v.block_entities,
             data: v.block_data.ok_or_else(invalid)?,
         },
     };
@@ -280,7 +290,10 @@ pub fn load(opts: &plugins::Options) -> io::Result<Option<Schematic>> {
         return Err(invalid());
     }
     drop(blocks.data);
+    let names = states.iter().map(|s| s.name).collect::<Vec<_>>();
+    let signs = signs::index(blocks.block_entities, origin, size, &cells, &names)?;
     Ok(Some(Schematic {
+        signs,
         origin,
         size,
         cells,
@@ -465,6 +478,12 @@ async fn chunk<W: tokio::io::AsyncWrite + Unpin>(
         b.push(1);
         b.extend((mask as u64).to_be_bytes())
     }
+    let signs = server
+        .terrain
+        .as_ref()
+        .and_then(|t| t.signs.get(&(cx, cz)))
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     if p < 47 {
         use std::io::Write;
         b.extend([0, 0]);
@@ -489,7 +508,8 @@ async fn chunk<W: tokio::io::AsyncWrite + Unpin>(
         let compressed = encoder.finish()?;
         b.extend((compressed.len() as i32).to_be_bytes());
         b.extend(compressed);
-        return send(s, packet, &b).await;
+        send(s, packet, &b).await?;
+        return signs::legacy(s, p, signs).await;
     }
     if p >= 770 {
         b.push(0)
@@ -535,7 +555,7 @@ async fn chunk<W: tokio::io::AsyncWrite + Unpin>(
     b.extend(var(data.len() as u32));
     b.extend(data);
     if p >= 110 {
-        b.push(0)
+        signs::append(&mut b, p, signs)?;
     }
     if p >= 757 {
         if p < 763 {
@@ -551,7 +571,8 @@ async fn chunk<W: tokio::io::AsyncWrite + Unpin>(
         }
         b.push(0);
     }
-    send(s, packet, &b).await
+    send(s, packet, &b).await?;
+    signs::legacy(s, p, signs).await
 }
 
 // Movement, movement with rotation and forget-chunk packet IDs.
