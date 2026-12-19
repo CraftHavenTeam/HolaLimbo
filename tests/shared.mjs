@@ -1,7 +1,8 @@
 import {spawn} from 'node:child_process'
+import {rm} from 'node:fs/promises'
 import {once} from 'node:events'
 import {createConnection} from 'node:net'
-import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync,copyFileSync} from 'node:fs'
+import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {resolve,join} from 'node:path'
 import assert from 'node:assert/strict'
@@ -64,7 +65,9 @@ async function connect(name){
  }
  function cmd(s){socket.write(Buffer.from([s.length+2,1,s.length,...Buffer.from(s)]))}
  async function chunk(edited){
-  const b=await next(33)
+  // Block, light and biome edits can produce separate snapshots.
+  let b=await next(33)
+  for(let i=0;i<3&&b[b.length-256]!== (edited?5:1);i++)b=await next(33)
   assert.equal(b.readUInt16LE(15),edited?16:0)
   assert.equal(b[13+8192],edited?0x90:0)
   assert.equal(b[13+8192+2048],edited?0x2f:255)
@@ -104,4 +107,4 @@ try{
  }
  console.log('OK persistent item and custom packet codec')
  console.log('OK shared edits, cache isolation, light nibbles, biomes and reset')
-}finally{await stop();rmSync(dir,{recursive:true,maxRetries:10})}
+}finally{await stop();await rm(dir,{recursive:true,maxRetries:10,retryDelay:150})}
