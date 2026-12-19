@@ -49,6 +49,7 @@ pub struct Options {
     pub trusted_proxies: Vec<std::net::IpAddr>,
     pub floodgate_prefix: String,
     pub plugins: bool,
+    pub java_host: String,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -97,6 +98,7 @@ impl Default for Options {
             trusted_proxies: vec![],
             floodgate_prefix: String::new(),
             plugins: false,
+            java_host: String::new(),
         }
     }
 }
@@ -164,6 +166,7 @@ impl Options {
 }
 
 pub struct Plugins {
+    java: Option<crate::java::Host>,
     engine: Engine,
     scripts: Vec<(String, AST)>,
     hooks: BTreeMap<String, Vec<usize>>,
@@ -235,6 +238,7 @@ impl Plugins {
             engine,
             scripts,
             hooks: Default::default(),
+            java: crate::java::Host::start(&opts.java_host, &opts.plugin_directory)?,
         };
         plugins.index();
         Ok(plugins)
@@ -251,7 +255,26 @@ impl Plugins {
         }
     }
     pub fn has(&self, hook: &str) -> bool {
-        self.hooks.contains_key(hook)
+        self.hooks.contains_key(hook) || self.java.as_ref().is_some_and(|j| j.has(hook))
+    }
+
+    pub fn leave(&self, player: &crate::Player<'_>) {
+        self.call("on_leave", &player.name, player.v.protocol, &player.id);
+        if let Some(host) = self.java.as_ref().filter(|j| j.has("on_leave")) {
+            let _ = host.submit("on_leave", player, &player.id, None);
+        }
+    }
+    pub async fn dispatch(
+        &self,
+        event: &str,
+        player: &crate::Player<'_>,
+        input: &str,
+    ) -> io::Result<Vec<String>> {
+        let mut actions = self.call(event, &player.name, player.v.protocol, input);
+        if let Some(host) = self.java.as_ref().filter(|j| j.has(event)) {
+            actions.extend(host.dispatch(event, player, input).await?);
+        }
+        Ok(actions)
     }
     pub fn call(&self, hook: &str, name: &str, protocol: u32, input: &str) -> Vec<String> {
         let mut out = vec![];

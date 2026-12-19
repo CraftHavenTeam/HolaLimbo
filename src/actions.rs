@@ -353,11 +353,7 @@ impl Session {
         event: &str,
         input: &str,
     ) -> io::Result<()> {
-        for response in player
-            .server
-            .plugins
-            .call(event, &player.name, player.v.protocol, input)
-        {
+        for response in player.server.plugins.dispatch(event, player, input).await? {
             self.emit(s, player, &response).await?
         }
         Ok(())

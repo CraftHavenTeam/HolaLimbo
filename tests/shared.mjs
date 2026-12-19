@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {createConnection} from 'node:net'
-import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync} from 'node:fs'
+import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync,copyFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {resolve,join} from 'node:path'
 import assert from 'node:assert/strict'
@@ -9,9 +9,12 @@ import assert from 'node:assert/strict'
 const dir=mkdtempSync(join(tmpdir(),'hola-shared-'))
 const base=readFileSync(new URL('../config.example.toml',import.meta.url),'utf8').split('[limbo]')[0].replace('25566','0')
 mkdirSync(join(dir,'plugins'))
+const java=process.argv.includes('--java')
+if(java)copyFileSync('dist/Welcome.jar',join(dir,'plugins/Welcome.jar'))
 writeFileSync(join(dir,'config.toml'),base+`
 [limbo]
 plugins=true
+${java?'java_host='+JSON.stringify(resolve('dist/HolaAPI.jar')):''}
 inventory_directory="inventories"
 codecs={"47/31"="f32 varint varint","47/1"="string"}
 chunks_per_second=20
@@ -88,6 +91,17 @@ try{
  assert(item.includes('Welcome')&&item.includes('Hola'))
  d.cmd('hi')
  assert.equal((await d.next(31)).readFloatBE(),0.5)
+ if(java){
+  const e=await connect('JavaTester')
+  await e.next(2) // Login success also uses packet ID 2
+  assert((await e.next(2)).includes('Welcome, JavaTester!'))
+  e.cmd('/hello')
+  let response=await e.next(2)
+  for(let i=0;i<4&&!response.includes('Hello from Java');i++)response=await e.next(2)
+  assert(response.includes('Hello from Java on protocol 47'))
+  assert.equal((await e.next(31)).readFloatBE(),0.5)
+  console.log('OK Java plugin and Rhai coexistence')
+ }
  console.log('OK persistent item and custom packet codec')
  console.log('OK shared edits, cache isolation, light nibbles, biomes and reset')
-}finally{await stop();rmSync(dir,{recursive:true})}
+}finally{await stop();rmSync(dir,{recursive:true,maxRetries:10})}

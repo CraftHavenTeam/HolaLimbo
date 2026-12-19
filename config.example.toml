@@ -42,6 +42,8 @@ per_ip = 0
 json_logs = false
 plugins = false
 plugin_directory = "plugins"
+# Optional Java 21 host. Only install trusted JARs in plugin_directory.
+java_host = ""
 inventory_directory = ""
 # codecs = { "47/31" = "f32 varint varint" }
 max_play_packet = 32768

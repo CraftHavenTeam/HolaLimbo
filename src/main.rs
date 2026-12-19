@@ -8,6 +8,7 @@ mod display;
 mod formats;
 mod inventory;
 mod items;
+mod java;
 mod play;
 mod plugins;
 mod signs;
@@ -235,9 +236,7 @@ impl Drop for Player<'_> {
             }
         }
         if self.joined {
-            self.server
-                .plugins
-                .call("on_leave", &self.name, self.v.protocol, &self.id);
+            self.server.plugins.leave(self);
             self.log("leave");
         }
     }
@@ -381,7 +380,11 @@ async fn login<'a>(s: &mut TcpStream, server: &'a Server) -> io::Result<Option<P
     if (766..=767).contains(&protocol) {
         profile.push(0)
     }
-    for response in server.plugins.call("on_login", &name, protocol, &player.id) {
+    for response in server
+        .plugins
+        .dispatch("on_login", &player, &player.id)
+        .await?
+    {
         if let Some(reason) = response.strip_prefix("kick:") {
             reject(s, reason).await?;
             return Ok(None);
@@ -416,7 +419,8 @@ async fn login<'a>(s: &mut TcpStream, server: &'a Server) -> io::Result<Option<P
         }
         for message in server
             .plugins
-            .call("on_config", &name, protocol, &player.id)
+            .dispatch("on_config", &player, &player.id)
+            .await?
         {
             if let Some(raw) = message.strip_prefix("packet:") {
                 actions::config(s, raw).await?;

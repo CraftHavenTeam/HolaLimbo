@@ -6,6 +6,10 @@ Hola Limbo is an independent Minecraft Java Edition waiting server written in Ru
 
 **Experimental.** The server targets 53 Java Edition protocols from 1.7.2 through 26.4. The test suite includes packet tests, independent headless clients and Velocity switching. Graphical vanilla clients and native Bedrock connections have not been verified. Snapshots are outside the test matrix.
 
+## Write a Java plugin
+
+Use the [Java 21 guide](java/README.md) and [Welcome example](examples/java/Welcome.java) to build a JAR with join and command handlers. Releases include HolaAPI.jar and Welcome.jar. Java is optional. The API is specific to Hola Limbo and requires porting existing LimboAPI plugins.
+
 ## Run a build
 
 1. Open [Releases](https://github.com/CraftHavenTeam/HolaLimbo/releases) and choose the commit you want.
