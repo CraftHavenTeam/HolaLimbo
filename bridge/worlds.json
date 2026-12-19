@@ -1,0 +1,8 @@
+{
+  "id": "holaworlds",
+  "name": "HolaWorlds",
+  "version": "0.1.0",
+  "main": "team.crafthaven.hola.HolaWorlds",
+  "dependencies": [{"id":"limboapi","optional":false}],
+  "authors": ["CraftHavenTeam"]
+}

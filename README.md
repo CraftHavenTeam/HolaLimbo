@@ -8,7 +8,9 @@ Hola Limbo is an independent Minecraft Java Edition waiting server written in Ru
 
 ## Write a Java plugin
 
-Use the [Java 21 guide](java/README.md) and [Welcome example](examples/java/Welcome.java) to build a JAR with join and command handlers. Releases include HolaAPI.jar and Welcome.jar. Java is optional. The API is specific to Hola Limbo and requires porting existing LimboAPI plugins.
+Use the [Java 21 guide](java/README.md) and [Welcome example](examples/java/Welcome.java) to build a JAR with join and command handlers. Releases include HolaAPI.jar and Welcome.jar. Java is optional.
+
+To run unmodified LimboAPI plugins on Velocity and manage virtual servers without restarting the proxy, see [HolaWorlds](bridge/README.md). This optional mode needs the upstream LimboAPI runtime. The standalone Rust server only loads HolaAPI and Rhai plugins.
 
 ## Run a build
 

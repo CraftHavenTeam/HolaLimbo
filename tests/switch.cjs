@@ -7,6 +7,16 @@ const {randomBytes}=require('node:crypto')
 const {setTimeout:delay}=require('node:timers/promises')
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hola-switch-'))
 const children=[]
+const worlds=process.env.HOLA_WORLDS
+let log=''
+function consoleCommand(command){children[2].child.stdin.write('holaworld '+command+'\n')}
+async function expectLog(message){
+  for(let i=0;i<150;i++){
+    if(log.includes(message))return
+    await delay(100)
+  }
+  throw Error('Missing '+message)
+}
 function start(command,args,cwd){
   const child=spawn(command,args,{cwd,stdio:['pipe','pipe','inherit']})
   children.push({child,exit:once(child,'exit')})
@@ -19,17 +29,23 @@ async function test(version){
   try{
     await new Promise((resolve,reject)=>{
       const timeout=setTimeout(()=>reject(Error('timeout '+version)),15000)
-      let switched=false
+      let switched=false,entered=false
       c.on('error',reject)
       c.on('end',()=>{clearTimeout(timeout);reject(Error('unexpected end'))})
       c.on('packet',(packet,meta)=>{
         if(!['chat','system_chat'].includes(meta.name))return
         const message=JSON.stringify(packet)
-        if(message.includes('HolaSecond')&&switched){clearTimeout(timeout);resolve()}
+        if(worlds&&message.includes('HolaWorld ready')&&!entered){
+          entered=true
+          consoleCommand('remove demo')
+          expectLog('Missing or occupied demo').then(()=>c.chat('/leave')).catch(reject)
+        }
+        if(message.includes('HolaSecond')&&switched&&(!worlds||entered)){clearTimeout(timeout);resolve()}
         if(message.includes('HolaFirst')&&!switched){
           switched=true
           setTimeout(()=>{
-            if(c.protocolVersion>=766)c.write('chat_command',{command:'server second'})
+            if(worlds)consoleCommand('send demo SwitchTester second')
+            else if(c.protocolVersion>=766)c.write('chat_command',{command:'server second'})
             else c.chat('/server second')
           },500)
         }
@@ -65,7 +81,16 @@ async function run(){
     fs.writeFileSync(path.join(folder,'bridge.properties'),'server=first\ninitial=true\n')
   }
   fs.writeFileSync(path.join(dir,'velocity.toml'),process.env.HOLA_BRIDGE?config.replace('try = ["first"]','try = ["second"]'):config)
+  if(worlds){
+    const settings=path.join(dir,'plugins','limboapi')
+    fs.mkdirSync(settings,{recursive:true})
+    // Only prepare the protocol used by this isolated client.
+    fs.writeFileSync(path.join(settings,'config.yml'),'main:\n  prepare-min-version: "1_20_3"\n  prepare-max-version: "1_20_3"\n')
+    for(const jar of [worlds,process.env.LIMBO_API,process.env.LIMBO_RECONNECT])
+      fs.copyFileSync(jar,path.join(dir,'plugins',path.basename(jar)))
+  }
   const proxy=start(process.env.JAVA_HOME?path.join(process.env.JAVA_HOME,'bin','java'):'java',['-Xmx256M','-XX:ActiveProcessorCount=2','-jar',path.resolve(process.argv[3])],dir)
+  if(worlds)proxy.stdout.on('data',b=>log+=b)
   proxy.stdout.pipe(process.stdout)
   await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(Error('Velocity startup timeout')),60000)
@@ -77,6 +102,21 @@ async function run(){
     proxy.once('exit',()=>{clearTimeout(timer);reject(Error('Velocity exited'))})
   })
   if(proxy.exitCode!==null)throw Error('proxy failed')
+  if(worlds){
+    await expectLog('Loaded plugin limboreconnect')
+    proxy.stdin.write('limboreconnect reload\n')
+    await expectLog('reloaded')
+    consoleCommand('create demo')
+    await expectLog('Created demo')
+    consoleCommand('create demo')
+    await expectLog('Invalid or duplicate name')
+    await test('1.20.4')
+    consoleCommand('remove demo')
+    await expectLog('Removed demo')
+    if(log.includes(' ERROR]'))throw Error('Proxy reported an error')
+    console.log('OK dynamic world lifecycle')
+    return
+  }
   for(const version of mc.supportedVersions.slice(mc.supportedVersions.indexOf('1.13.2'))){
     try{await test(version)}catch(e){console.error('Failed',version,e.message);process.exitCode=1}
     await delay(500)
