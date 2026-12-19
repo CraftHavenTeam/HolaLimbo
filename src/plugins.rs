@@ -5,6 +5,8 @@ use std::{collections::BTreeMap, path::Path};
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
+    pub inventory_directory: String,
+    pub codecs: BTreeMap<String, String>,
     pub plugin_directory: String,
     pub max_play_packet: usize,
     pub max_input_per_second: usize,
@@ -51,6 +53,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            inventory_directory: String::new(),
+            codecs: Default::default(),
             plugin_directory: "plugins".into(),
             max_play_packet: 32768,
             max_input_per_second: 1048576,
@@ -165,7 +169,15 @@ pub struct Plugins {
     hooks: BTreeMap<String, Vec<usize>>,
 }
 impl Plugins {
+    #[cfg(test)]
     pub fn load(opts: &Options, map: Option<Arc<terrain::Schematic>>) -> io::Result<Self> {
+        Self::with_world(opts, map, Default::default())
+    }
+    pub fn with_world(
+        opts: &Options,
+        map: Option<Arc<terrain::Schematic>>,
+        changes: Arc<changes::Changes>,
+    ) -> io::Result<Self> {
         let mut engine = Engine::new();
         engine
             .set_max_operations(20000)
@@ -177,6 +189,16 @@ impl Plugins {
         let mut scripts = vec![];
         if opts.plugins {
             engine.register_fn("block_at", move |x: i64, y: i64, z: i64| {
+                if let (Ok(x), Ok(y), Ok(z)) =
+                    (i32::try_from(x), i32::try_from(y), i32::try_from(z))
+                {
+                    let pos = [x, y, z];
+                    if let Some(patch) = changes.snapshot(changes::coord(pos)) {
+                        if let Some(block) = patch.blocks.get(&pos) {
+                            return block.clone();
+                        }
+                    }
+                }
                 map.as_ref()
                     .map_or("minecraft:air", |m| m.at([x, y, z]))
                     .to_owned()

@@ -76,9 +76,12 @@ HolaBridge runs inside Velocity. The Rust backend remains standalone. With JDK 2
 ```properties
 server=limbo
 initial=false
+maintenance-message=
 ```
 
 Set `initial=true` to choose this backend when Velocity has an initial server and the player lacks `holabridge.bypass`. The command `/holalimbo` requires `holabridge.join`. Other proxy plugins can call `HolaBridge.send(player)`. Routing happens after proxy authentication and cannot replace an authentication gate. For initial routing the setting overrides existing choices including forced hosts. Test routing on an isolated proxy before enabling it.
+
+The bridge exposes `beforeAuthentication`, `onArrival` and `onProxyDisconnect` to other Java plugins. Each registration returns an `AutoCloseable` for removal. A pre-login listener receives Velocity's `PreLoginEvent`. Reject a connection there if needed, without relaxing the proxy authentication mode. A nonempty `maintenance-message` rejects new logins at this stage. The Rust world starts after proxy authentication.
 
 ## Performance and instances
 
@@ -100,6 +103,37 @@ Under `[limbo]`, start with the following settings.
 The cache stores framed join, registry, chunk and image packets after compression negotiation. It separates protocols, coordinates, registry modes and maps. It evicts the oldest insertions when the byte budget or 16,384 entries is reached. It never caches player profiles or private chat. The budget excludes indexes, in-flight writes, source maps and registry tables. Size it for the most common client versions and spawn areas. Compression is optional. A higher chunk rate also increases bandwidth and CPU use on cache misses.
 
 Run `node tests/bench.cjs <binary> 0` and `node tests/bench.cjs <binary> 32` with the optional client test dependencies installed. Each round opens 80 local 1.8 connections and waits for 25 compressed chunks per client. Results include the stream rate limit and client overhead. Use `tests/load.mjs` separately for keep-alives and working set. In one Windows loopback comparison (eight rounds per setting, reversing the order after four rounds), the median for 2,000 chunks was 1,986 ms with caching disabled and 650 ms with a 32 MiB budget. This is a local wall-clock result with variable machine load, not a production throughput estimate.
+
+## Shared world edits
+
+The following actions update all viewers of the affected chunk on the current listener. They work in both Rhai and configured commands. Restrict editing commands to trusted callers in your plugin.
+
+| Action | Effect |
+| --- | --- |
+| `set_block:-1 64 0 stone` | Override a block using a vanilla name and its default state. |
+| `set_light:-1 64 0 12 9` | Set sky and emitted light from 0 to 15. This changes the specified cell without simulating light propagation. |
+| `set_biome:-1 64 0 5` | Set a numeric biome in the containing 4 × 4 × 4 cell. Older 2D clients use the layer at Y=0. |
+| `reset_chunk:-1 64 0` | Drop all overrides in the chunk containing this block. |
+
+The original file stays immutable. Each affected chunk has a sparse, revisioned snapshot. Readers can finish encoding an older snapshot while writers update the current one. Clients in range receive refreshed chunks at the configured streaming rate. Pending updates for the same chunk are combined. Cached packets for unchanged chunks remain reusable. Old revisions are evicted within the normal cache budget. A listener allows 65,536 live overrides across up to 4,096 edited chunks. Changes last until reset or restart. Use `block_at` to read the current block. A temporary `block` action affects just one player and is not stored.
+
+## Inventory and packet extensions
+
+Set `inventory_directory = "inventories/lobby"` under `[limbo]` to persist typed items by player UUID across reconnects and restarts. Use a unique folder for each listener and authenticated forwarding for identities. The default empty path disables disk access. Saved items load before spawn actions. Slot actions, maps and previews are temporary.
+
+```toml
+[limbo]
+inventory_directory = "inventories/lobby"
+codecs = { "47/31" = "f32 varint varint", "47/1" = "string" }
+[limbo.commands]
+kit = 'give:{"slot":37,"item":"stone","count":3,"name":"Welcome","lore":["Hola"],"glint":true}'
+clear = 'give:{"slot":37,"item":"stone","count":0}'
+show = "preview:1 0 0"
+```
+
+`give` accepts a JSON object with a named item, slot, count and optional name, lore, damage and glint. Legacy encodings use NBT and omit the glint override. Use the raw `slot` action for additional version-specific components. `preview` displays the first 27 named item stacks from a schematic chest, barrel, shulker box, hopper, furnace, dropper or dispenser in slots 9–35. This is a read-only view of item names and quantities. It does not execute loot tables or simulate clicks.
+
+Codec keys are decimal protocol/packet pairs. Supported ordered fields are `bool`, `u8`, `i16`, `i32`, `i64`, `varint`, `f32`, `f64` and `string`. Prefix a type with `?` for a boolean presence marker or `[]` for a VarInt-length list. For example `[]?i16` accepts a list with nullable entries. Nesting is limited to eight levels and each list to 256 entries. Use `encode:31 [0.5,4,20]` with the example schema on protocol 47. The `on_decode` hook receives a decimal ID, a space and a JSON array for matching inbound packets. Parsing rejects trailing data. The same layout applies in both directions. Use only IDs and layouts appropriate for the client and direction.
 
 ## Player and world actions
 
@@ -124,7 +158,7 @@ Use `on_spawn = ["time:6000", "weather:clear", "xp:0.5 5 25"]` under `[limbo]`. 
 
 Open [map.html](examples/map.html) locally to convert an image to 16,384 indexed map pixels. Configure `maps = { logo = "logo.map" }` in `[limbo]`. Images are loaded at startup. The converter uses a limited common palette. Map IDs follow the alphabetical order of configured names, starting at zero.
 
-World settings include `dimension` (`overworld`, `the_nether`, `the_end`), `game_mode`, `reduced_debug`, `simulation_distance`, `fly_speed`, `walk_speed`, `biome` (numeric registry index, version dependent), `sky_light` and `block_light` (0–15). Lighting is uniform for clients with light data in the chunk packet. Separate light packets for 1.14–1.17 are not implemented. Non-overworld dimensions use Y=0–255. Gameplay simulation and inventory persistence are outside these visual controls.
+World settings include `dimension` (`overworld`, `the_nether`, `the_end`), `game_mode`, `reduced_debug`, `simulation_distance`, `fly_speed`, `walk_speed`, `biome` (numeric registry index, version dependent), `sky_light` and `block_light` (0–15). The configured levels are defaults. Per-position overrides use packed nibble arrays, with separate light packets for 1.14–1.17 map chunks. Non-overworld dimensions use Y=0–255. These options do not enable gameplay simulation.
 
 ### Rhai hooks
 
@@ -144,7 +178,7 @@ All hooks receive the player name, integer protocol ID and a string. Play hooks 
 | `on_packet` | Hex play packet including ID, up to 2048 bytes. |
 | `on_leave` | UUID for cleanup or logging. |
 
-Use `block_at(x,y,z)` to query the static map, and `item_id(protocol,name)` or `state_id(protocol,name)` for numeric lookups. Missing names return -1. This is a standalone Rust backend. The optional bridge handles initial server selection. It does not load Java plugins into the Rust process or intercept unauthenticated sessions.
+Use `block_at(x,y,z)` to query the map with current shared overrides, and `item_id(protocol,name)` or `state_id(protocol,name)` for numeric lookups. Missing names return -1. This is a standalone Rust backend. The optional bridge handles initial server selection. It does not load Java plugins into the Rust process or intercept unauthenticated sessions.
 
 ## Customize the waiting room
 
@@ -226,13 +260,13 @@ The origin is the world position of the minimum X, Y and Z corner. When omitted 
 
 The server reads the map once, stores two bytes per cell and shares it across players. A 512 × 32 × 512 map takes 16 MiB for cells. Allow extra RAM during startup for decompression, NBT and palette tables. The uncompressed NBT limit is configurable from 1 to 1024 MiB. Sponge palette IDs use VarInts and up to 65,536 distinct states can be loaded. The server sends the spawn chunk first, streams nearby map chunks as players fly and unloads distant chunks. View distance is a radius of 2–32 chunks. Larger values increase bandwidth. Enable compression for large lobbies.
 
-Vanilla names and properties such as `minecraft:oak_log[axis=x]` resolve against each client's block table. Missing properties use that version's defaults. Unknown properties or values are ignored. Legacy clients use the closest available metadata. Unknown names, including blocks introduced in later versions, use `missing_block`, which must exist on all supported versions. Use `"air"` to hide them. The loader reads plain sign text from Sponge v2 and v3 block entities. Clients before 1.20 receive the front face only. Hanging signs and back faces require 1.20 or later. Formatting, click events, inventories, other block entity data, embedded offsets, entities and custom biomes are ignored. Maps are static.
+Vanilla names and properties such as `minecraft:oak_log[axis=x]` resolve against each client's block table. Missing properties use that version's defaults. Unknown properties or values are ignored. Legacy clients use the closest available metadata. Unknown names, including blocks introduced in later versions, use `missing_block`, which must exist on all supported versions. Use `"air"` to hide them. The loader reads plain sign text from Sponge v2 and v3 block entities. Clients before 1.20 receive the front face only. Hanging signs and back faces require 1.20 or later. Formatting, click events, unsupported block entities, embedded offsets, entities and file-defined custom biomes are ignored. Supported containers can be previewed. Edits are held in memory.
 
 ### Protocol data and map verification
 
-The executable embeds compact tables. Normal builds need no data downloads. To regenerate them, install `minecraft-data@3.120.0` and `prismarine-nbt` for Node.js. Run `node tests/block-tables.cjs <reports-root>` with Mojang block reports at `data-26.1/reports/blocks.json` through `data-26.4/reports/blocks.json` below that root. Run `node tests/action-ids.cjs <reports-root>` and `cargo fmt` for action IDs and item tables. Include the matching `packets.json` and `registries.json` reports. Run `node tests/registry-tables.cjs` to encode vanilla registry fields. These scripts use versioned protocol data from minecraft-data and Mojang reports.
+The executable embeds compact tables. Normal builds need no data downloads. To regenerate them, install `minecraft-data@3.120.0` and `prismarine-nbt` for Node.js. Run `node tests/block-tables.cjs <reports-root>` with Mojang block reports at `data-26.1/reports/blocks.json` through `data-26.4/reports/blocks.json` below that root. Run `node tests/action-ids.cjs <reports-root>` and `cargo fmt` for action IDs and item tables. Include the matching `packets.json` and `registries.json` reports. For 26.x, place verified server bundles and their extracted versions/ and libraries/ trees in the reports root. Run `node tests/export-registries.cjs <reports-root>` using JDK 25 and tar. This runs only the vanilla data bootstrap. Then use `node tests/registry-ids.cjs <reports-root>` with the older mcmeta summaries, `node tests/registry-tables.cjs <reports-root>` and `node tests/check-registries.cjs` to generate and check the registry packets. These scripts use versioned protocol data from minecraft-data and Mojang reports.
 
-Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holalimbo 1.21.4 1.21.11 26.1` to decode 320 palette entries in a generated 1,024-chunk map. Set `HOLA_NO_PACK=1` to exercise clients returning an empty known-pack list. For 1.20.5 through 26.1 the server can send embedded registry data in response. The available groups vary by release and some newer variant registries are incomplete. Clients on 26.2–26.4 still need a matching core pack.
+Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holalimbo 1.21.4 1.21.11 26.1` to decode 320 palette entries in a generated 1,024-chunk map. Set `HOLA_NO_PACK=1` to exercise clients returning an empty known-pack list. The server can send embedded registry data on an empty pack reply through 26.4. The 26.x data uses the synchronized registry codecs for each release. Earlier versions use recorded protocol metadata and may lack variant groups.
 
 ## Roadmap
 
@@ -245,7 +279,8 @@ Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holal
 - [x] Validate 26.1–26.4 packet IDs against Mojang reports and add spawn chunks and core registry identifiers.
 - [ ] Verify rendering and server switching with graphical clients across all protocol families, including 26.2–26.4.
 - [x] Expand the 1.16.2–1.20.4 registries and add embedded registry data for empty pack replies through 26.1.
-- [ ] Complete variant data and support empty pack replies on 26.2–26.4.
+- [x] Export synchronized registries for 26.1–26.4 and support empty pack replies through 26.4.
+- [ ] Verify older 1.21 variant registries on clients without a matching pack.
 
 ### Proxy and player experience
 - [x] Pass through texture properties, support legacy forwarding and BungeeGuard, and accept signed Floodgate-prefixed profiles.
@@ -255,7 +290,7 @@ Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holal
 - [x] Resolve versioned vanilla block states and stream large maps as players move.
 - [x] Decode the spawn palette in a 512 × 32 × 512 map with 13 headless client versions from 1.13.2 through 26.1.
 - [x] Show plain text on schematic signs and send both faces to compatible clients.
-- [ ] Add more block entity types and inventory previews.
+- [x] Read common container block entities and display their named stacks.
 - [ ] Test a live Bedrock player through Geyser and Floodgate.
 
 ### Virtual server API
@@ -264,10 +299,13 @@ Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holal
 - [x] Load legacy schematics and structure NBT and expose static block queries.
 - [x] Send maps, inventory slots, XP, world time and temporary block changes.
 - [x] Route authenticated players with HolaBridge and test backend switching with 24 headless versions.
-- [ ] Provide pre-authentication integration and additional proxy callbacks.
-- [ ] Add mutable shared worlds, partial snapshots and per-position light and biome changes.
-- [ ] Add typed item component editing, persistent virtual inventories and custom packet codecs.
-- [ ] Complete version-specific light updates and real-client dimension checks.
+- [x] Expose pre-authentication, arrival and disconnect callbacks through HolaBridge.
+- [x] Add shared world edits, revisioned partial snapshots, position-based light and biome updates.
+- [x] Add typed item fields, persistent virtual inventory slots and custom primitive packet codecs.
+- [x] Encode separate light packets for 1.14–1.17 map chunks.
+- [x] Add nested arrays and optional fields to custom packet layouts.
+- [ ] Extend typed item components beyond names, lore, damage and glint.
+- [ ] Verify lighting, dimensions and inventory rendering with graphical clients.
 
 ### Operations
 - [x] Share bounded prepared packet caches, expose JSON metrics and configure per-player streaming limits.

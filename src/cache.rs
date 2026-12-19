@@ -7,7 +7,8 @@ use std::{
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub enum Key {
     Map(u32, usize),
-    Chunk(u32, i32, i32),
+    Chunk(u32, i32, i32, u64),
+    Light(u32, i32, i32, u64),
     Registry(u32, bool, usize),
     Join(u32),
 }

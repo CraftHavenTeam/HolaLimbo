@@ -7,7 +7,7 @@ const output=[]
 function vi(n){return n<128?[n]:[128|(n&127),...vi(n>>>7)]}
 function string(s){return [...vi(Buffer.byteLength(s)),...Buffer.from(s)]}
 function encode(value){return nbt.writeUncompressed({...value,name:''})}
-for(const p of [751,753,...Array.from({length:22},(_,i)=>754+i)]){
+for(const p of [751,753,...Array.from({length:21},(_,i)=>754+i)]){
   const codec=mc(p).loginPacket.dimensionCodec
   const packets=[]
   if(p<766){
@@ -34,6 +34,13 @@ for(const p of [751,753,...Array.from({length:22},(_,i)=>754+i)]){
     size.writeUInt32BE(b.length)
     return [size,b]
   })))
+  const header=Buffer.alloc(6)
+  header.writeUInt16BE(p)
+  header.writeUInt32BE(data.length,2)
+  output.push(header,data)
+}
+for(let p=775;p<=778;p++){
+  const data=fs.readFileSync(process.argv[2]+'/registry-26.'+(p-774)+'.gz')
   const header=Buffer.alloc(6)
   header.writeUInt16BE(p)
   header.writeUInt32BE(data.length,2)

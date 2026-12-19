@@ -61,7 +61,7 @@ async function check(port,v,mode){
             if(v>=766){
                 const q=await packet(v>=777?15:14)
                 const start=1+str('minecraft').length+str('core').length
-                if(mode && v<=775)send(7,0)
+                if(mode)send(7,0)
                 else send(7,1,...q.subarray(1,start+1+q[start]))
                 let count=0
                 for(;;){

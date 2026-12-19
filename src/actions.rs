@@ -294,6 +294,36 @@ impl Session {
         let Some((mode, value)) = text.split_once(':') else {
             return v.output(s, &text).await;
         };
+        if matches!(
+            mode,
+            "set_block" | "set_light" | "set_biome" | "reset_chunk"
+        ) {
+            if player.server.changes.edit(mode, value).is_err() {
+                eprintln!("Rejected world edit: {mode}")
+            }
+            return Ok(());
+        }
+        if mode == "preview" {
+            return inventory::preview(s, player, value).await;
+        }
+        if mode == "give" {
+            return inventory::give(s, player, value).await;
+        }
+        if mode == "encode" {
+            if let Some((id, fields)) = value.split_once(' ') {
+                if let (Ok(id), Ok(values)) = (
+                    id.parse::<u8>(),
+                    serde_json::from_str::<Vec<serde_json::Value>>(fields),
+                ) {
+                    if let Some(schema) = codec::layout(&player.server.options, v.protocol, id) {
+                        if let Ok(body) = codec::encode(schema, &values) {
+                            send(s, id, &body).await?
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
         if mode == "map" {
             return items::send_map(s, player, value).await;
         }
@@ -345,6 +375,14 @@ impl Session {
         let mut r = &data[1..];
         if id == 255 {
             return Ok(());
+        }
+        if plugins.has("on_decode") {
+            if let Some(schema) = codec::layout(&player.server.options, p, id) {
+                if let Ok(values) = codec::decode(schema, r).await {
+                    self.hook(s, player, "on_decode", &format!("{} {}", id, json!(values)))
+                        .await?
+                }
+            }
         }
         if plugins.has("on_packet") && data.len() <= 2048 {
             self.hook(s, player, "on_packet", &encode_hex(data)).await?

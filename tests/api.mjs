@@ -15,8 +15,12 @@ const tag=(id,s)=>[id,...text(s)]
 const i=n=>[n>>>24,n>>>16,n>>>8,n&255]
 const point=(name,n)=>[...tag(9,name),3,...i(3),...i(n),...i(n),...i(n)]
 write('old.schematic',gzipSync(Buffer.from([10,0,0,
-  ...['Width','Height','Length'].flatMap(k=>[...tag(2,k),0,1]),
-  ...tag(7,'Blocks'),...i(1),1,...tag(7,'Data'),...i(1),0,0])))
+  ...['Width','Height','Length'].flatMap(k=>[...tag(2,k),0,k==='Width'?2:1]),
+  ...tag(7,'Blocks'),...i(2),1,54,...tag(7,'Data'),...i(2),0,0,
+  ...tag(9,'TileEntities'),10,...i(1),...tag(8,'id'),...text('Chest'),
+  ...tag(3,'x'),...i(1),...tag(3,'y'),...i(0),...tag(3,'z'),...i(0),
+  ...tag(9,'Items'),10,...i(1),...tag(1,'Slot'),0,...tag(8,'id'),...text('minecraft:stone'),
+  ...tag(1,'Count'),4,0,0,0])))
 write('new.nbt',gzipSync(Buffer.from([10,0,0,...point('size',1),
   ...tag(9,'palette'),10,...i(1),...tag(8,'Name'),...text('minecraft:glass'),0,
   ...tag(9,'blocks'),10,...i(1),...point('pos',0),...tag(3,'state'),...i(0),0,0])))
@@ -26,6 +30,7 @@ write('plugins/api.rhai',`
 fn on_spawn(name,p,id){if state_id(p,"stone")!=16 || item_id(p,"stone")!=1 || block_at(0,0,0)=="minecraft:air" {return "kick:Missing data";} ["xp:0.5 4 20","time:6000","slot:37 stone 3","map:logo","abilities:7 0.05 0.1","block:1 2 3 stone"]}
 fn on_chat(name,p,msg){"chat:received "+msg}
 fn on_move(name,p,coords){"chat:moved "+coords}
+fn on_command(name,p,cmd){if cmd=="show"{return "preview:1 0 0";} ""}
 fn on_login(name,p,id){if name=="Reject" {return "kick:Denied";} ""}
 `)
 const base=readFileSync(new URL('../config.example.toml',import.meta.url),'utf8').split('[limbo]')[0].replace('25566','0')
@@ -81,6 +86,14 @@ async function check(port,n,name){
     assert((await packet(2)).includes('received hi'))
     s.write(Buffer.from([26,4,...Buffer.alloc(25)]))
     assert((await packet(2)).includes('moved 0 0 0'))
+    if(!n){
+      s.write(Buffer.from([7,1,5,...Buffer.from('/show')]))
+      const preview=await packet(47)
+      assert.equal(preview.readInt16BE(1),9)
+      assert.equal(preview.readInt16BE(3),1)
+      assert.equal(preview[5],4)
+      for(let i=1;i<27;i++)await packet(47)
+    }
   }finally{s.destroy()}
 }
 try{

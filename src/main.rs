@@ -1,9 +1,12 @@
 mod action_ids;
 mod actions;
 mod cache;
+mod changes;
+mod codec;
 mod compression;
 mod display;
 mod formats;
+mod inventory;
 mod items;
 mod play;
 mod plugins;
@@ -51,6 +54,7 @@ mod tests {
     #[tokio::test]
     async fn login_capacity_status_and_ping() {
         let server = Arc::new(Server {
+            changes: Default::default(),
             cache: Default::default(),
             maps: Default::default(),
             max: 1,
@@ -111,6 +115,7 @@ use tokio::{
 };
 
 struct Server {
+    changes: Arc<changes::Changes>,
     cache: cache::Cache,
     maps: items::Maps,
     options: plugins::Options,
@@ -435,6 +440,7 @@ async fn session(s: TcpStream, server: Arc<Server>) -> io::Result<()> {
         .await
 }
 async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
+    let mut updates = server.changes.updates.subscribe();
     let Some(player) = timeout(
         Duration::from_secs(server.options.login_timeout),
         login(&mut s, &server),
@@ -450,6 +456,7 @@ async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
     ));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut api = actions::Session::new();
+    inventory::restore(&mut s, &player).await?;
     for action in &server.options.on_spawn {
         api.emit(&mut s, &player, action).await?;
     }
@@ -464,6 +471,7 @@ async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
         "on_teleport",
         "on_chat",
         "on_packet",
+        "on_decode",
         "on_plugin_message",
         "on_click",
     ]
@@ -502,6 +510,13 @@ async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
                 _=timer.tick(), if has_tick=>{
                     api.hook(&mut writer,&player,"on_tick",&started.elapsed().as_millis().to_string()).await?;
                 }
+                change=updates.recv()=>{
+                    match change {
+                        Ok(c)=>view.refresh(c,&server),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>view.resync(&server),
+                        Err(_)=>return Err(invalid()),
+                    }
+                }
                 result=&mut pending=>{
                     let packet=result?;
                     if window.elapsed()>=Duration::from_secs(1){
@@ -514,7 +529,7 @@ async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
                     if packet[0]==action_ids::ids(v.protocol)[9]&&server.options.max_chat_bytes<1024{
                         read_string(&mut &packet[1..],server.options.max_chat_bytes).await?;
                     }
-                    if server.terrain.is_some(){view.observe(v.protocol,&packet)}
+                    if server.terrain.is_some()||server.changes.active(){view.observe(v.protocol,&packet)}
                     if packet[0]==v.reply && !answered && packet[1..]==v.challenge(id){
                         answered=true;
                         api.pong()
@@ -588,12 +603,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Some(token)
         };
+        let changes = Arc::new(changes::Changes::default());
+        if !cfg.limbo.inventory_directory.is_empty() {
+            std::fs::create_dir_all(&cfg.limbo.inventory_directory)?;
+        }
         let terrain = terrain::load(&cfg.limbo)?.map(Arc::new);
         let server = Arc::new(Server {
             cache: Default::default(),
             guard,
+            changes: changes.clone(),
             addresses: Default::default(),
-            plugins: plugins::Plugins::load(&cfg.limbo, terrain.clone())?,
+            plugins: plugins::Plugins::with_world(&cfg.limbo, terrain.clone(), changes)?,
             terrain,
             maps: items::load(&cfg.limbo)?,
             options: cfg.limbo,

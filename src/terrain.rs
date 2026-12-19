@@ -199,6 +199,7 @@ fn resolve(
 }
 
 pub struct Schematic {
+    pub containers: inventory::Containers,
     palette: Vec<String>,
     signs: signs::Index,
     origin: [i32; 3],
@@ -272,8 +273,10 @@ pub fn load(opts: &plugins::Options) -> io::Result<Option<Schematic>> {
         .map(|s| State::parse(s))
         .collect::<io::Result<Vec<_>>>()?;
     let names = states.iter().map(|s| s.name).collect::<Vec<_>>();
+    let containers = inventory::containers(&entities, origin, size)?;
     let signs = signs::index(entities, origin, size, &cells, &names)?;
     Ok(Some(Schematic {
+        containers,
         signs,
         origin,
         size,
@@ -330,7 +333,7 @@ impl Schematic {
         }
     }
 }
-fn section(p: u32, cells: &[u32], pal: &Palette, buf: &mut Vec<u8>, opts: &plugins::Options) {
+fn section(p: u32, cells: &[u32], pal: &Palette, buf: &mut Vec<u8>) {
     let count = cells.iter().filter(|b| !pal.air.contains(b)).count() as u16;
     if p >= 477 {
         buf.extend(count.to_be_bytes())
@@ -406,18 +409,6 @@ fn section(p: u32, cells: &[u32], pal: &Palette, buf: &mut Vec<u8>, opts: &plugi
             buf.extend(word.to_be_bytes())
         }
     }
-    if p >= 757 {
-        buf.extend([0, opts.biome.unwrap_or(0)]);
-        if p < 770 {
-            buf.push(0)
-        }
-    }
-    if p < 477 {
-        buf.extend([opts.block_light * 17; 2048]);
-        if opts.dimension == "overworld" {
-            buf.extend([opts.sky_light * 17; 2048])
-        }
-    }
 }
 pub async fn send_chunk(s: &mut TcpStream, p: u32, server: &Server) -> io::Result<()> {
     let [x, _, z] = server.options.spawn;
@@ -445,173 +436,256 @@ async fn chunk<W: tokio::io::AsyncWrite + Unpin>(
         .and_then(|t| t.signs.get(&(cx, cz)))
         .map(Vec::as_slice)
         .unwrap_or_default();
+    let change = server.changes.snapshot((cx, cz));
+    let blank = changes::Patch::default();
+    let patch = change.as_deref().unwrap_or(&blank);
+    let filtered;
+    let signs = if !patch.blocks.is_empty() && !signs.is_empty() {
+        filtered = signs
+            .iter()
+            .filter(|s| !patch.blocks.contains_key(&s.pos))
+            .cloned()
+            .collect::<Vec<_>>();
+        &filtered[..]
+    } else {
+        signs
+    };
     server
-        .prepared(s, cache::Key::Chunk(p, cx, cz), packet, || {
-            let mut b = cx.to_be_bytes().to_vec();
-            b.extend(cz.to_be_bytes());
-            let mut data = vec![];
-            let opts = &server.options;
-            let overworld = opts.dimension == "overworld";
-            let biome = opts.biome.unwrap_or(if p < 751 { 1 } else { 0 });
-            let (start, end) = if p >= 766 && overworld {
-                (-4, 20)
-            } else {
-                (0, 16)
-            };
-            let empty = Palette {
-                bits: 13,
-                ids: vec![],
-                air: vec![0],
-                fluids: vec![],
-            };
-            let mut rows = vec![0u32; 4096 * ((end - start) as usize)];
-            let mut mask = 1u32;
-            let mut pal = &empty;
-            if let Some(t) = &server.terrain {
-                pal = t.tables.range(..=p).next_back().unwrap().1;
-                for (i, row) in rows.chunks_exact_mut(4096).enumerate() {
-                    t.fill(cx, start + i as i32, cz, pal, row);
-                    if row.iter().any(|&v| v != 0) {
-                        mask |= 1 << i
-                    }
-                }
-            }
-            let cells = |i: usize| &rows[i * 4096..(i + 1) * 4096];
-            if p < 755 {
-                b.push(1)
-            }
-            if p == 735 || p == 736 {
-                b.push(1)
-            }
-            if p < 107 {
-                b.extend((mask as u16).to_be_bytes())
-            } else if p < 755 {
-                b.extend(var(mask))
-            } else if p < 757 {
-                b.push(1);
-                b.extend((mask as u64).to_be_bytes())
-            }
-            if p < 47 {
-                use std::io::Write;
-                b.extend([0, 0]);
-                let mut encoder =
-                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-                for i in 0..16 {
-                    if mask & (1 << i) != 0 {
-                        encoder.write_all(
-                            &cells(i).iter().map(|&c| (c >> 4) as u8).collect::<Vec<_>>(),
-                        )?
-                    }
-                }
-                for i in 0..16 {
-                    if mask & (1 << i) != 0 {
-                        let meta: Vec<u8> = cells(i)
-                            .chunks_exact(2)
-                            .map(|v| ((v[0] & 15) | ((v[1] & 15) << 4)) as u8)
-                            .collect();
-                        encoder.write_all(&meta)?
-                    }
-                }
-                encoder.write_all(&vec![
-                    opts.block_light * 17;
-                    mask.count_ones() as usize * 2048
-                ])?;
-                if overworld {
-                    encoder.write_all(&vec![
-                        opts.sky_light * 17;
-                        mask.count_ones() as usize * 2048
-                    ])?;
-                }
-                encoder.write_all(&[biome; 256])?;
-                let compressed = encoder.finish()?;
-                b.extend((compressed.len() as i32).to_be_bytes());
-                b.extend(compressed);
-                return Ok(b);
-            }
-            if p >= 770 {
-                b.push(0)
-            } else if p >= 764 {
-                b.extend([10, 0])
-            } else if p >= 477 {
-                b.extend([10, 0, 0, 0])
-            }
-            if (573..751).contains(&p) {
-                for _ in 0..1024 {
-                    b.extend(i32::from(biome).to_be_bytes())
-                }
-            }
-            if (751..757).contains(&p) {
-                b.extend(var(1024));
-                b.extend([biome; 1024])
-            }
-            if p == 47 {
-                for i in 0..16 {
-                    if mask & (1 << i) != 0 {
-                        for &c in cells(i) {
-                            data.extend((c as u16).to_le_bytes())
+        .prepared(
+            s,
+            cache::Key::Chunk(p, cx, cz, patch.version),
+            packet,
+            || {
+                let mut b = cx.to_be_bytes().to_vec();
+                b.extend(cz.to_be_bytes());
+                let mut data = vec![];
+                let opts = &server.options;
+                let overworld = opts.dimension == "overworld";
+                let biome = opts.biome.unwrap_or(if p < 751 { 1 } else { 0 });
+                let (start, end) = if p >= 766 && overworld {
+                    (-4, 20)
+                } else {
+                    (0, 16)
+                };
+                let empty = Palette {
+                    bits: if p >= 777 {
+                        16
+                    } else if p >= 735 {
+                        15
+                    } else if p >= 393 {
+                        14
+                    } else {
+                        13
+                    },
+                    ids: vec![],
+                    air: vec![0],
+                    fluids: vec![],
+                };
+                let mut rows = vec![0u32; 4096 * ((end - start) as usize)];
+                let mut mask = 1u32;
+                let mut pal = &empty;
+                if let Some(t) = &server.terrain {
+                    pal = t.tables.range(..=p).next_back().unwrap().1;
+                    for (i, row) in rows.chunks_exact_mut(4096).enumerate() {
+                        t.fill(cx, start + i as i32, cz, pal, row);
+                        if row.iter().any(|&v| v != 0) {
+                            mask |= 1 << i
                         }
                     }
                 }
-                data.resize(
-                    data.len() + mask.count_ones() as usize * 2048,
-                    opts.block_light * 17,
-                );
-                if overworld {
-                    data.resize(
-                        data.len() + mask.count_ones() as usize * 2048,
-                        opts.sky_light * 17,
-                    );
-                }
-            } else {
-                for i in 0..(end - start) as usize {
-                    if p < 757 && mask & (1 << i) == 0 {
-                        continue;
+                patch.apply(p, start, &mut rows, &mut mask, opts);
+                let cells = |i: usize| &rows[i * 4096..(i + 1) * 4096];
+                let mut columns = [biome; 256];
+                if p < 573 {
+                    for (i, v) in columns.iter_mut().enumerate() {
+                        *v = patch.biome(cx * 16 + i as i32 % 16, 0, cz * 16 + i as i32 / 16, biome)
                     }
-                    section(p, cells(i), pal, &mut data, opts)
                 }
-            }
-            if p < 393 {
-                data.extend([biome; 256])
-            } else if p < 573 {
-                for _ in 0..256 {
-                    data.extend(i32::from(biome).to_be_bytes())
-                }
-            }
-            b.extend(var(data.len() as u32));
-            b.extend(data);
-            if p >= 110 {
-                signs::append(&mut b, p, signs)?;
-            }
-            if p >= 757 {
-                if p < 763 {
+                if p < 755 {
                     b.push(1)
                 }
-                let sections = (end - start + 2) as u8;
-                let levels = [if overworld { opts.sky_light } else { 0 }, opts.block_light];
-                for level in levels {
-                    if level > 0 {
-                        b.push(1);
-                        b.extend(((1u64 << sections) - 1).to_be_bytes());
-                    } else {
-                        b.push(0)
+                if p == 735 || p == 736 {
+                    b.push(1)
+                }
+                if p < 107 {
+                    b.extend((mask as u16).to_be_bytes())
+                } else if p < 755 {
+                    b.extend(var(mask))
+                } else if p < 757 {
+                    b.push(1);
+                    b.extend((mask as u64).to_be_bytes())
+                }
+                if p < 47 {
+                    use std::io::Write;
+                    b.extend([0, 0]);
+                    let mut encoder =
+                        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+                    for i in 0..16 {
+                        if mask & (1 << i) != 0 {
+                            encoder.write_all(
+                                &cells(i).iter().map(|&c| (c >> 4) as u8).collect::<Vec<_>>(),
+                            )?
+                        }
+                    }
+                    for i in 0..16 {
+                        if mask & (1 << i) != 0 {
+                            let meta: Vec<u8> = cells(i)
+                                .chunks_exact(2)
+                                .map(|v| ((v[0] & 15) | ((v[1] & 15) << 4)) as u8)
+                                .collect();
+                            encoder.write_all(&meta)?
+                        }
+                    }
+                    let mut light = vec![];
+                    for channel in 0..=usize::from(overworld) {
+                        for i in 0..16 {
+                            if mask & (1 << i) != 0 {
+                                patch.layer(
+                                    i,
+                                    1 - channel,
+                                    if channel == 0 {
+                                        opts.block_light
+                                    } else {
+                                        opts.sky_light
+                                    },
+                                    &mut light,
+                                )
+                            }
+                        }
+                    }
+                    encoder.write_all(&light)?;
+                    encoder.write_all(&columns)?;
+                    let compressed = encoder.finish()?;
+                    b.extend((compressed.len() as i32).to_be_bytes());
+                    b.extend(compressed);
+                    return Ok(b);
+                }
+                if p >= 770 {
+                    b.push(0)
+                } else if p >= 764 {
+                    b.extend([10, 0])
+                } else if p >= 477 {
+                    b.extend([10, 0, 0, 0])
+                }
+                if (573..757).contains(&p) {
+                    if p >= 751 {
+                        b.extend(var(1024));
+                    }
+                    for i in 0..1024 {
+                        let id = patch.biome(
+                            cx * 16 + 4 * (i % 4),
+                            4 * (i / 16),
+                            cz * 16 + 4 * ((i / 4) % 4),
+                            biome,
+                        );
+                        if p < 751 {
+                            b.extend(i32::from(id).to_be_bytes())
+                        } else {
+                            b.push(id)
+                        }
                     }
                 }
-                b.extend([0, 0]);
-                for level in levels {
-                    if level == 0 {
-                        b.push(0);
-                        continue;
+                if p == 47 {
+                    for i in 0..16 {
+                        if mask & (1 << i) != 0 {
+                            for &c in cells(i) {
+                                data.extend((c as u16).to_le_bytes())
+                            }
+                        }
                     }
-                    b.push(sections);
-                    for _ in 0..sections {
-                        b.extend(var(2048));
-                        b.extend([level * 17; 2048])
+                    for channel in 0..=usize::from(overworld) {
+                        for i in 0..16 {
+                            if mask & (1 << i) != 0 {
+                                patch.layer(
+                                    i,
+                                    1 - channel,
+                                    if channel == 0 {
+                                        opts.block_light
+                                    } else {
+                                        opts.sky_light
+                                    },
+                                    &mut data,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    for i in 0..(end - start) as usize {
+                        if p < 757 && mask & (1 << i) == 0 {
+                            continue;
+                        }
+                        let sy = start + i as i32;
+                        if p >= 757 && mask & (1 << i) == 0 {
+                            data.extend([0, 0]);
+                            if p >= 775 {
+                                data.extend([0, 0])
+                            }
+                            data.extend([0, 0]);
+                            if p < 770 {
+                                data.push(0)
+                            }
+                        } else {
+                            section(p, cells(i), pal, &mut data)
+                        }
+                        if p >= 757 {
+                            patch.biomes(p, sy, (cx, cz), biome, &mut data)
+                        }
+                        if p < 477 {
+                            patch.layer(sy, 1, opts.block_light, &mut data);
+                            if overworld {
+                                patch.layer(sy, 0, opts.sky_light, &mut data)
+                            }
+                        }
                     }
                 }
-            }
-            Ok(b)
-        })
+                if p < 393 {
+                    data.extend(columns)
+                } else if p < 573 {
+                    for id in columns {
+                        data.extend(i32::from(id).to_be_bytes())
+                    }
+                }
+                b.extend(var(data.len() as u32));
+                b.extend(data);
+                if p >= 110 {
+                    signs::append(&mut b, p, signs)?;
+                }
+                if p >= 757 {
+                    patch.lighting(p, start, end, opts, &mut b);
+                }
+                Ok(b)
+            },
+        )
         .await?;
+    if (477..757).contains(&p)
+        && (server.terrain.is_some()
+            || patch.version != 0
+            || server.options.block_light != 0
+            || server.options.sky_light != 15
+            || server
+                .changes
+                .edited
+                .load(std::sync::atomic::Ordering::Relaxed))
+    {
+        let light = match p {
+            477..=498 | 735 | 736 => 36,
+            751..=754 => 35,
+            _ => 37,
+        };
+        server
+            .prepared(
+                s,
+                cache::Key::Light(p, cx, cz, patch.version),
+                light,
+                || {
+                    let mut out = var(cx as u32);
+                    out.extend(var(cz as u32));
+                    patch.lighting(p, 0, 16, &server.options, &mut out);
+                    Ok(out)
+                },
+            )
+            .await?;
+    }
     signs::legacy(s, p, signs).await
 }
 
@@ -666,19 +740,41 @@ impl View {
         v
     }
     fn plan(&mut self, server: &Server) {
-        let Some(map) = &server.terrain else { return };
+        if server.terrain.is_none() && !server.changes.active() {
+            self.queue.clear();
+            return;
+        }
         self.queue.clear();
         let (x, z) = self.center;
         let r = i32::from(server.options.view_distance);
         for a in x - r..=x + r {
             for b in z - r..=z + r {
-                if !self.loaded.contains(&(a, b)) && map.intersects(a, b) {
+                if !self.loaded.contains(&(a, b))
+                    && (server
+                        .terrain
+                        .as_ref()
+                        .is_some_and(|map| map.intersects(a, b))
+                        || server.changes.intersects((a, b)))
+                {
                     self.queue.push((a, b))
                 }
             }
         }
         self.queue
             .sort_unstable_by_key(|&(a, b)| -((a - x).pow(2) + (b - z).pow(2)));
+    }
+    pub fn refresh(&mut self, c: Coord, server: &Server) {
+        let r = i32::from(server.options.view_distance);
+        if (c.0 - self.center.0).abs() <= r
+            && (c.1 - self.center.1).abs() <= r
+            && !self.queue.contains(&c)
+        {
+            self.queue.push(c)
+        }
+    }
+    pub fn resync(&mut self, server: &Server) {
+        self.plan(server);
+        self.queue.extend(self.loaded.iter().copied())
     }
     pub fn observe(&mut self, p: u32, packet: &[u8]) {
         let (a, b, _) = movement(p);
@@ -735,7 +831,13 @@ impl View {
                     send(s, movement(p).2, &body).await?
                 }
             }
-            self.plan(server)
+            let pending = std::mem::take(&mut self.queue);
+            self.plan(server);
+            for c in pending {
+                if self.loaded.contains(&c) {
+                    self.refresh(c, server)
+                }
+            }
         }
         if let Some((x, z)) = self.queue.pop() {
             chunk(s, p, server, x, z, packet).await?;
@@ -779,7 +881,7 @@ mod tests {
                     fluids: vec![],
                 };
                 let mut data = vec![];
-                section(p, &cells, &pal, &mut data, &Default::default());
+                section(p, &cells, &pal, &mut data);
                 let mut bytes = data.into_iter().skip(if p >= 775 {
                     4
                 } else if p >= 477 {

@@ -92,7 +92,7 @@ fn dimension(p: u32, kind: &str) -> Compound {
 // The embedded records contain length-prefixed NBT groups for each protocol.
 fn full_data(p: u32) -> &'static [Vec<u8>] {
     use std::{io::Read, sync::OnceLock};
-    static CACHE: [OnceLock<Vec<Vec<u8>>>; 25] = [const { OnceLock::new() }; 25];
+    static CACHE: [OnceLock<Vec<Vec<u8>>>; 28] = [const { OnceLock::new() }; 28];
     CACHE[(p - 751) as usize].get_or_init(|| {
         let mut input = &include_bytes!("registry-data.bin")[..];
         loop {
@@ -265,7 +265,7 @@ async fn known_packs(s: &mut TcpStream, p: u32, server: &Server) -> io::Result<(
         }
         let mut r = &answer[1..];
         let count = number(&mut r).await?;
-        if count == 0 && r.is_empty() && p <= 775 {
+        if count == 0 && r.is_empty() {
             for (i, group) in full_data(p).iter().enumerate() {
                 server
                     .prepared(s, cache::Key::Registry(p, true, i), 7, || Ok(group.clone()))

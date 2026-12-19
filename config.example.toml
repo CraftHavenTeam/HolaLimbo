@@ -42,6 +42,8 @@ per_ip = 0
 json_logs = false
 plugins = false
 plugin_directory = "plugins"
+inventory_directory = ""
+# codecs = { "47/31" = "f32 varint varint" }
 max_play_packet = 32768
 max_input_per_second = 1048576
 max_chat_bytes = 1024

@@ -3,8 +3,9 @@ use fastnbt::Value as Tag;
 use std::collections::HashMap;
 type Fields = HashMap<String, Tag>;
 pub type Index = HashMap<(i32, i32), Vec<Sign>>;
+#[derive(Clone)]
 pub struct Sign {
-    pos: [i32; 3],
+    pub pos: [i32; 3],
     hanging: bool,
     front: [String; 4],
     back: [String; 4],

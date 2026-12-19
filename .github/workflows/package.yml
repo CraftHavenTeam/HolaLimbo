@@ -56,11 +56,13 @@ jobs:
           ref: ${{ inputs.sha }}
           persist-credentials: false
       - run: rustup default stable
+      - run: node tests/check-registries.cjs
       - run: cargo test --locked --release
       - run: cargo build --locked --release
       - run: node tests/smoke.mjs target/release/holalimbo${{ matrix.suffix }}
       - run: node tests/features.mjs target/release/holalimbo${{ matrix.suffix }}
       - run: node tests/api.mjs target/release/holalimbo${{ matrix.suffix }}
+      - run: node tests/shared.mjs target/release/holalimbo${{ matrix.suffix }}
       - name: Package Linux
         if: runner.os == 'Linux'
         run: |
