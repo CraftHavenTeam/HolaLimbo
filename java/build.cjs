@@ -10,7 +10,7 @@ try {
   const [source='examples/java/Welcome.java', provider='example.Welcome'] = process.argv.slice(2)
   const sdk = join(temp,'sdk'), plugin = join(temp,'plugin')
   mkdirSync('dist',{recursive:true})
-  run('javac','--release','21','-d',sdk,'java/HolaPlugin.java','java/Event.java','java/Host.java')
+  run('javac','--release','21','-d',sdk,'java/HolaPlugin.java','java/Event.java','java/HolaAPI.java','java/Host.java')
   run('jar','--create','--file','dist/HolaAPI.jar','--main-class','holalimbo.Host','-C',sdk,'.')
   run('javac','--release','21','-cp','dist/HolaAPI.jar','-d',plugin,source)
   const services = join(plugin,'META-INF','services')

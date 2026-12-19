@@ -2,74 +2,77 @@ package holalimbo;
 
 import holalimbo.HolaPlugin.Hook;
 import java.io.*;
-import java.net.URL;
-import java.net.URLClassLoader;
+import java.net.*;
 import java.nio.file.*;
 import java.util.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 public final class Host {
-    private static String read(DataInputStream in) throws IOException {
-        int size = in.readInt();
-        if (size < 0 || size > 1048576) throw new IOException("Invalid field length");
-        byte[] data = new byte[size];
-        in.readFully(data);
+    private static final Map<String, Hook> hooks = new HashMap<>();
+    static {
+        for (var hook : Hook.values()) hooks.put("on_" + hook.name().toLowerCase(Locale.ROOT), hook);
+    }
+
+    private static String field(DataInputStream wire) throws IOException {
+        int length = wire.readInt();
+        if (length < 0 || length > 1048576) throw new IOException("Invalid event size");
+        byte[] data = new byte[length];
+        wire.readFully(data);
         return new String(data, UTF_8);
     }
 
-    private static void send(DataOutputStream out, List<String> values) throws IOException {
-        var data = values.stream().map(s -> s.getBytes(UTF_8)).toList();
-        if (data.size() > 64 || data.stream().anyMatch(b -> b.length > 65535))
-            throw new IOException("Invalid response size");
-        out.writeByte(data.size());
-        for (byte[] bytes : data) {
-            out.writeShort(bytes.length);
-            out.write(bytes);
+    private static void reply(DataOutputStream wire, List<String> actions) throws IOException {
+        wire.writeByte(actions.size());
+        for (var action : actions) {
+            byte[] data = action.getBytes(UTF_8);
+            if (data.length > 65535) throw new IOException("Oversized action");
+            wire.writeShort(data.length);
+            wire.write(data);
         }
-        out.flush();
+        wire.flush();
     }
 
-    public static void main(String[] args) throws Exception {
-        if (args.length != 2 || !args[0].equals("--plugins")) {
-            var binary = Path.of(System.getProperty("os.name").startsWith("Windows")
-                ? "holalimbo.exe" : "holalimbo").toAbsolutePath();
-            var command = new ArrayList<>(List.of(binary.toString()));
-            Collections.addAll(command, args);
-            var child = new ProcessBuilder(command).inheritIO().start();
-            Runtime.getRuntime().addShutdownHook(new Thread(child::destroy));
-            System.exit(child.waitFor());
-        }
-
-        var in = new DataInputStream(new BufferedInputStream(System.in));
-        var out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
-        System.setOut(System.err);
+    private static void serve(Path directory) throws IOException {
+        var input = new DataInputStream(new BufferedInputStream(System.in));
+        var output = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
         System.setIn(InputStream.nullInputStream());
-        var handlers = new EnumMap<Hook, List<HolaPlugin>>(Hook.class);
-        try (var files = Files.list(Path.of(args[1]))) {
-            for (Path jar : files.filter(p -> p.toString().endsWith(".jar")).sorted().toList()) {
-                var loader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, Host.class.getClassLoader());
-                for (var plugin : ServiceLoader.load(HolaPlugin.class, loader)) {
-                    for (var hook : plugin.hooks())
-                        handlers.computeIfAbsent(hook, k -> new ArrayList<>()).add(plugin);
-                    System.err.println("Loaded " + plugin.getClass().getName());
+        System.setOut(System.err);
+        var api = new HolaAPI();
+        try (var files = Files.list(directory)) {
+            for (var path : files.filter(f -> f.toString().endsWith(".jar")).sorted().toList()) {
+                var loader = new URLClassLoader(new URL[]{path.toUri().toURL()}, Host.class.getClassLoader());
+                for (var provider : ServiceLoader.load(HolaPlugin.class, loader)) {
+                    provider.register(api);
+                    System.err.println("Loaded " + provider.getClass().getName());
                 }
             }
         }
-        if (handlers.isEmpty()) throw new IOException("No HolaPlugin providers in " + args[1]);
-        send(out, handlers.keySet().stream().map(h -> "on_" + h.name().toLowerCase(Locale.ROOT)).toList());
+        var subscriptions = api.start();
+        output.writeByte(0xA2);
+        reply(output, subscriptions);
         while (true) {
-            int protocol;
-            try { protocol = in.readInt(); }
-            catch (EOFException end) { System.exit(0); return; }
-            Hook hook = Hook.valueOf(read(in).substring(3).toUpperCase(Locale.ROOT));
-            var event = new Event(hook, read(in), read(in), protocol, read(in));
-            try {
-                for (var plugin : handlers.get(hook)) plugin.handle(event);
-                send(out, event.actions);
-            } catch (RuntimeException failure) {
-                failure.printStackTrace();
-                send(out, hook == Hook.LOGIN ? List.of("kick:Plugin error") : List.of());
-            }
+            int version;
+            try { version = input.readInt(); }
+            catch (EOFException stopped) { return; }
+            Hook hook = hooks.get(field(input));
+            if (hook == null) throw new IOException("Unrecognized event");
+            var event = new Event(hook, field(input), field(input), version, field(input), field(input));
+            api.dispatch(event);
+            reply(output, event.actions);
         }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length == 2 && args[0].equals("--plugins")) {
+            serve(Path.of(args[1]));
+            System.exit(0);
+            return;
+        }
+        String executable = System.getProperty("os.name").startsWith("Windows") ? "holalimbo.exe" : "holalimbo";
+        var launch = new ArrayList<>(List.of(Path.of(executable).toAbsolutePath().toString()));
+        Collections.addAll(launch, args);
+        var server = new ProcessBuilder(launch).inheritIO().start();
+        Runtime.getRuntime().addShutdownHook(new Thread(server::destroy));
+        System.exit(server.waitFor());
     }
 }

@@ -97,7 +97,9 @@ try{
  if(java){
   const e=await connect('JavaTester')
   await e.next(2) // Login success also uses packet ID 2
-  assert((await e.next(2)).includes('Welcome, JavaTester!'))
+  await e.next(2) // Configured server welcome
+  const welcome=await e.next(2)
+  assert(welcome.includes('Welcome, JavaTester! World standalone'),welcome.toString())
   e.cmd('/hello')
   let response=await e.next(2)
   for(let i=0;i<4&&!response.includes('Hello from Java');i++)response=await e.next(2)

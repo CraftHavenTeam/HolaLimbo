@@ -2,7 +2,7 @@ use super::*;
 use rhai::{Engine, Scope, AST};
 use std::{collections::BTreeMap, path::Path};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
     pub inventory_directory: String,
@@ -166,7 +166,7 @@ impl Options {
 }
 
 pub struct Plugins {
-    java: Option<crate::java::Host>,
+    pub(crate) java: Option<Arc<crate::java::Host>>,
     engine: Engine,
     scripts: Vec<(String, AST)>,
     hooks: BTreeMap<String, Vec<usize>>,
@@ -174,12 +174,13 @@ pub struct Plugins {
 impl Plugins {
     #[cfg(test)]
     pub fn load(opts: &Options, map: Option<Arc<terrain::Schematic>>) -> io::Result<Self> {
-        Self::with_world(opts, map, Default::default())
+        Self::with_world(opts, map, Default::default(), None)
     }
     pub fn with_world(
         opts: &Options,
         map: Option<Arc<terrain::Schematic>>,
         changes: Arc<changes::Changes>,
+        java: Option<Arc<crate::java::Host>>,
     ) -> io::Result<Self> {
         let mut engine = Engine::new();
         engine
@@ -238,7 +239,7 @@ impl Plugins {
             engine,
             scripts,
             hooks: Default::default(),
-            java: crate::java::Host::start(&opts.java_host, &opts.plugin_directory)?,
+            java,
         };
         plugins.index();
         Ok(plugins)

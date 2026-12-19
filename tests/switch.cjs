@@ -29,18 +29,19 @@ async function test(version){
   try{
     await new Promise((resolve,reject)=>{
       const timeout=setTimeout(()=>reject(Error('timeout '+version)),15000)
-      let switched=false,entered=false
+      let switched=false,entered=false,seen=false
       c.on('error',reject)
       c.on('end',()=>{clearTimeout(timeout);reject(Error('unexpected end'))})
       c.on('packet',(packet,meta)=>{
         if(!['chat','system_chat'].includes(meta.name))return
         const message=JSON.stringify(packet)
-        if(worlds&&message.includes('HolaWorld ready')&&!entered){
+        if(worlds&&message.includes('World demo'))seen=true
+        if(worlds&&seen&&!entered){
           entered=true
           consoleCommand('remove demo')
           expectLog('Missing or occupied demo').then(()=>c.chat('/leave')).catch(reject)
         }
-        if(message.includes('HolaSecond')&&switched&&(!worlds||entered)){clearTimeout(timeout);resolve()}
+        if(message.includes('HolaSecond')&&switched&&(!worlds||(entered&&seen))){clearTimeout(timeout);resolve()}
         if(message.includes('HolaFirst')&&!switched){
           switched=true
           setTimeout(()=>{
@@ -82,12 +83,14 @@ async function run(){
   }
   fs.writeFileSync(path.join(dir,'velocity.toml'),process.env.HOLA_BRIDGE?config.replace('try = ["first"]','try = ["second"]'):config)
   if(worlds){
-    const settings=path.join(dir,'plugins','limboapi')
+    const settings=path.join(dir,'plugins','holaworlds')
     fs.mkdirSync(settings,{recursive:true})
-    // Only prepare the protocol used by this isolated client.
-    fs.writeFileSync(path.join(settings,'config.yml'),'main:\n  prepare-min-version: "1_20_3"\n  prepare-max-version: "1_20_3"\n')
-    for(const jar of [worlds,process.env.LIMBO_API,process.env.LIMBO_RECONNECT])
-      fs.copyFileSync(jar,path.join(dir,'plugins',path.basename(jar)))
+    fs.copyFileSync(process.argv[2],path.join(settings,process.platform==='win32'?'holalimbo.exe':'holalimbo'))
+    fs.mkdirSync(path.join(settings,'plugins'))
+    fs.copyFileSync('dist/Welcome.jar',path.join(settings,'plugins','Welcome.jar'))
+    fs.copyFileSync('dist/HolaAPI.jar',path.join(settings,'HolaAPI.jar'))
+    fs.writeFileSync(path.join(settings,'config.toml'),template.replace('java_host = ""','java_host = "HolaAPI.jar"'))
+    fs.copyFileSync(worlds,path.join(dir,'plugins','HolaWorlds.jar'))
   }
   const proxy=start(process.env.JAVA_HOME?path.join(process.env.JAVA_HOME,'bin','java'):'java',['-Xmx256M','-XX:ActiveProcessorCount=2','-jar',path.resolve(process.argv[3])],dir)
   if(worlds)proxy.stdout.on('data',b=>log+=b)
@@ -103,16 +106,22 @@ async function run(){
   })
   if(proxy.exitCode!==null)throw Error('proxy failed')
   if(worlds){
-    await expectLog('Loaded plugin limboreconnect')
-    proxy.stdin.write('limboreconnect reload\n')
-    await expectLog('reloaded')
+    await expectLog('Loaded plugin holaworlds')
     consoleCommand('create demo')
     await expectLog('Created demo')
     consoleCommand('create demo')
     await expectLog('Invalid or duplicate name')
+    consoleCommand('create other')
+    await expectLog('Created other')
     await test('1.20.4')
+    consoleCommand('remove other')
+    await expectLog('Removed other')
     consoleCommand('remove demo')
     await expectLog('Removed demo')
+    consoleCommand('create fresh')
+    await expectLog('Created fresh')
+    consoleCommand('remove fresh')
+    await expectLog('Removed fresh')
     if(log.includes(' ERROR]'))throw Error('Proxy reported an error')
     console.log('OK dynamic world lifecycle')
     return

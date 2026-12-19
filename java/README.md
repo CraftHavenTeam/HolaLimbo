@@ -1,6 +1,6 @@
 # HolaAPI for Java 21
 
-HolaAPI runs trusted Java plugins for a standalone Rust listener. Existing Elytrium LimboAPI, Velocity and Bukkit plugin JARs require porting. Use the separate HolaBridge project for Velocity events.
+HolaAPI runs trusted Java plugins on standalone listeners or a shared HolaWorlds engine. Install the matching HolaAPI.jar from the same release as the native binary.
 
 ## Try the example
 
@@ -33,8 +33,8 @@ For Gradle, use `compileOnly(files("libs/HolaAPI.jar"))` with the SDK from the s
 
 ## Callbacks and performance
 
-Subscribe through hooks(). Hook.COMMAND corresponds to on_command. See the [server reference](../README.md) for input formats and actions. [Event](Event.java) exposes the player name, UUID string, protocol and input. Return actions during handle() using the convenience methods or e.action("time:6000"). LOGIN only accepts kick, CONFIG only accepts packet, and LEAVE is a best-effort notification. Use the forwarded identity after login. Never pass untrusted chat text directly to action().
+Override register(HolaAPI api) and use api.on(Hook.JOIN, callback) or api.command("hello", callback). Command names are unique lowercase labels without a slash. The original hooks() and handle() interface remains supported. Use e.world to distinguish managed worlds or standalone listeners (standalone). Key shared state by world and player UUID. Hook.COMMAND corresponds to on_command. See the [server reference](../README.md) for input formats and actions. [Event](Event.java) exposes the player name, UUID string, protocol and input. Return actions during handle() using the convenience methods or e.action("time:6000"). LOGIN only accepts kick, CONFIG only accepts packet, and LEAVE is a best-effort notification. Use the forwarded identity after login. Never pass untrusted chat text directly to action().
 
-One JVM per enabled listener processes subscribed events sequentially, in filename order, after Rhai. No listening port is needed. Avoid blocking calls and subscribe to movement or packet events only when necessary. Java has the same OS privileges as the server. Install only trusted JARs.
+One JVM per enabled standalone listener or managed engine processes subscribed events sequentially, in filename order, after Rhai. No listening port is needed. Avoid blocking calls and subscribe to movement or packet events only when necessary. Java has the same OS privileges as the server. Install only trusted JARs.
 
-Startup requires at least one subscribed provider. The queue holds 256 events. A full queue fails the affected session. A three-second reply timeout stops that listener's Java host. Restart the server after fixing a stalled plugin. Each event allows 64 actions across all Java plugins, each up to 65535 UTF-8 bytes, subject to server packet limits. Runtime exceptions discard the event's Java actions and reject login during LOGIN. Background tasks cannot retain an event to send actions later.
+Startup requires at least one subscribed provider. The queue holds 256 events. A full queue fails the affected session. A three-second reply timeout stops that listener's Java host. Restart the server after fixing a stalled plugin. Each event allows 64 actions across all Java plugins, each up to 65535 UTF-8 bytes, subject to server packet limits. Runtime exceptions discard the failing callback’s actions and reject login during LOGIN. Background tasks cannot retain an event to send actions later.

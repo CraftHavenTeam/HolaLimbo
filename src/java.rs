@@ -64,6 +64,11 @@ impl Host {
             .name("hola-java".into())
             .spawn(move || {
                 let run = || -> io::Result<()> {
+                    let mut version = [0];
+                    output.read_exact(&mut version)?;
+                    if version != [0xA2] {
+                        return Err(io::Error::other("Use HolaAPI.jar from this server release"));
+                    }
                     let _ = ready.send(receive(&mut output)?);
                     for (data, reply) in queue {
                         if reply.as_ref().is_some_and(Reply::is_closed) {
@@ -99,8 +104,15 @@ impl Host {
         input: &str,
         reply: Option<Reply>,
     ) -> io::Result<()> {
-        let mut data = player.v.protocol.to_be_bytes().to_vec();
-        for field in [event, &player.name, &player.id, input] {
+        let mut data = Vec::with_capacity(96 + input.len());
+        data.extend(player.v.protocol.to_be_bytes());
+        for field in [
+            event,
+            &player.name,
+            &player.id,
+            input,
+            &player.server.world_name,
+        ] {
             data.extend((field.len() as u32).to_be_bytes());
             data.extend(field.as_bytes());
         }

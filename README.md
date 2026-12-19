@@ -10,7 +10,7 @@ Hola Limbo is an independent Minecraft Java Edition waiting server written in Ru
 
 Use the [Java 21 guide](java/README.md) and [Welcome example](examples/java/Welcome.java) to build a JAR with join and command handlers. Releases include HolaAPI.jar and Welcome.jar. Java is optional.
 
-To run unmodified LimboAPI plugins on Velocity and manage virtual servers without restarting the proxy, see [HolaWorlds](bridge/README.md). This optional mode needs the upstream LimboAPI runtime. The standalone Rust server only loads HolaAPI and Rhai plugins.
+Use [HolaWorlds](bridge/README.md) to manage independent Rust worlds from Velocity. They share one engine, immutable map data and an optional HolaAPI host.
 
 ## Run a build
 
@@ -306,6 +306,8 @@ Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holal
 - [x] Send maps, inventory slots, XP, world time and temporary block changes.
 - [x] Route authenticated players with HolaBridge and test backend switching with 24 headless versions.
 - [x] Expose pre-authentication, arrival and disconnect callbacks through HolaBridge.
+- [x] Manage temporary native worlds through HolaWorlds and release the engine after the last removal.
+- [x] Share a Java 21 HolaAPI host across managed worlds and route named commands.
 - [x] Add shared world edits, revisioned partial snapshots, position-based light and biome updates.
 - [x] Add typed item fields, persistent virtual inventory slots and custom primitive packet codecs.
 - [x] Encode separate light packets for 1.14–1.17 map chunks.

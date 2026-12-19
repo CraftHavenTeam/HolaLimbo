@@ -1,51 +1,57 @@
-# Virtual servers on Velocity
+# HolaWorlds
 
-Use this optional mode to run existing [LimboAPI](https://github.com/Elytrium/LimboAPI) plugins unchanged. Velocity loads the JARs and the official LimboAPI runtime handles protocol packets and virtual sessions. HolaWorlds adds named worlds, admin commands and a Java API. The Rust backend remains independent. It does not implement the LimboAPI ABI or run Velocity plugins in its Java host.
+HolaWorlds is a Java 21 Velocity plugin that manages worlds in a single native Hola Limbo process. The process starts on the first create request and stops when the last world is removed. This also clears shared Java plugin state. It accepts control messages over private process pipes. Each world has its own ephemeral IPv4 loopback listener and a private Velocity destination. No new public port or velocity.toml server entry is needed for a world.
 
 ## Install
 
-1. Stop the proxy and select matching Velocity, Java and LimboAPI builds. See the tested versions below.
-2. Copy the upstream LimboAPI runtime, bridge/HolaWorlds.jar and your trusted LimboAPI plugins into **Velocity's plugins directory**. Do not install the compile-only API artifact. No third-party JARs are bundled.
-3. Configure a return backend such as `lobby` in velocity.toml. It can be a Hola Limbo Rust listener with matching modern forwarding settings.
-4. Optional routing through HolaBridge.jar requires the destination in plugins/holabridge/bridge.properties to exist. HolaWorlds works independently of HolaBridge.
-5. Start Velocity and check that all plugins initialized successfully. Use the console or grant `holaworlds.admin` only to trusted administrators.
+1. Configure Velocity for modern forwarding. Set up a regular return server such as `lobby`. Stop the proxy before installing JARs.
+2. Place `bridge/HolaWorlds.jar` in Velocity's `plugins` directory. Put the matching release binary in `plugins/holaworlds/holalimbo` on Linux or `plugins/holaworlds/holalimbo.exe` on Windows. Keep the Linux executable bit set.
+3. The default secret file is `forwarding.secret` in the proxy working directory. If yours differs, create `plugins/holaworlds/worlds.properties` with `secret=path/to/your.secret`. The optional `binary` property accepts a path relative to the holaworlds directory or an absolute path. Use forward slashes on Windows.
+4. Optionally copy config.example.toml to `plugins/holaworlds/config.toml`. The first creation generates defaults if the file is absent. The engine overrides bind and forces modern forwarding with the proxy secret. Paths in this file resolve from the holaworlds directory.
+5. Start Velocity. Use its console or grant trusted administrators `holaworlds.admin`. HolaBridge.jar is optional and handles initial routing to a separately configured server.
 
 ## Commands
 
 ```text
 holaworld create queue
+holaworld create afk
 holaworld list
 holaworld send queue Alex lobby
 holaworld leave Alex
 holaworld remove queue
 ```
 
-The player can also use `/leave` inside a managed world. The last argument of send is a registered return server. Virtual worlds are local to the proxy and do not appear in Velocity's backend list. Each name accepts 1–32 lowercase ASCII letters, digits, underscores or hyphens. A world persists until removed or the proxy stops. Busy worlds cannot be removed. Other plugins manage their own LimboAPI worlds separately.
+Players can type `/leave` during a managed visit. The return destination must exist in Velocity. World names use 1–32 lowercase ASCII letters, digits, underscores or hyphens. Removal refuses active or pending visits. Removing a world discards its in-memory edits. Worlds are temporary and must be created again after proxy or engine restart.
 
-## Java API
+## Java integration
 
-Declare dependencies on holaworlds and limboapi in velocity-plugin.json. Compile against HolaWorlds.jar, the Velocity API and the LimboAPI API. From a Velocity plugin after initialization, with a connected player and a registered lobby, use
+Declare holaworlds as a Velocity plugin dependency and compile against HolaWorlds.jar and Velocity. After initialization, with a connected player and a configured lobby, use the asynchronous API.
 
 ```java
 var worlds = (team.crafthaven.hola.HolaWorlds) proxy.getPluginManager()
     .getPlugin("holaworlds").orElseThrow().getInstance().orElseThrow();
-worlds.create("queue", net.elytrium.limboapi.api.chunk.Dimension.OVERWORLD, world -> {});
-worlds.send(player, "queue", proxy.getServer("lobby").orElseThrow());
+var lobby = proxy.getServer("lobby").orElseThrow();
+worlds.create("queue").thenCompose(created ->
+    worlds.send(player, "queue", lobby));
 ```
 
-Create each world once and reuse it. The setup callback runs synchronously before publication. Avoid blocking work in it. A successful send indicates the request started. Use worlds.leave(player) to return and worlds.remove("queue") after the last visit ends. Let HolaWorlds own disposal.
+Create once, then reuse the world. Check the returned futures for false or exceptions. Use `names()`, `leave(player)` and `remove("queue")` to manage the lifecycle. Avoid waiting on futures on proxy event threads.
 
-## Resource use and verification
+For game events, install HolaAPI.jar beside the native binary and Welcome.jar in `plugins/holaworlds/plugins`. Set `java_host = "HolaAPI.jar"` under the existing [limbo] section. Ensure Java 21 is on PATH. See the [HolaAPI guide](../java/README.md). The server welcome and MOTD support `{world}`. Java callbacks receive `e.world`.
 
-No separate process, port or polling task per world. The module limits the registry to 32 worlds and sets view and simulation distances to two. The upstream runtime prepares packet data and uses JVM and native memory. Limit its prepared version range only when your proxy actually restricts client versions. Measure memory before increasing the number of worlds. There is no per-world memory guarantee.
+## Resources
 
-Build locally with JDK 21, Node.js and the compile-time artifacts Velocity 3.5.1 build 615 and net.elytrium.limboapi:api:1.1.26.
+One template supplies settings, the immutable schematic and maps to all worlds. Each world gets its own block edits, cache, player limits and inventory subdirectory. The 32-world cap does not cap total memory. Size cache_mib and max_players per world. A single optional Java host serves all managed worlds. Keep callbacks short because a slow plugin affects every world sharing the host. No extra JVM runs with java_host empty. Restart the proxy to reload settings or replace plugins.
+
+## Build and test
+
+Use JDK 21, Node.js and a Velocity 3.5.1 JAR. Only Velocity is needed on the compilation classpath.
 
 ```sh
-node bridge/build.cjs velocity.jar HolaBridge.jar
-node bridge/build.cjs velocity.jar HolaWorlds.jar api.jar
+node bridge/build.cjs velocity.jar dist/HolaBridge.jar
+node bridge/build.cjs velocity.jar dist/HolaWorlds.jar worlds
+node java/build.cjs
+node tests/worlds.mjs target/release/holalimbo
 ```
 
-The isolated integration test used Java 25, Velocity 4.4.1 build 1, the [LimboAPI development build](https://github.com/Elytrium/LimboAPI/releases/tag/dev-build) labelled 1.2.0 (SHA-256 `c415ef56c8778957f53b1b4998812091c7a8b5fdb851b0861b2af9ec0d547cd2`) and unmodified [LimboReconnect 1.1.7](https://github.com/Elytrium/LimboReconnect/releases/tag/1.1.7). The development URL changes. The stable 1.2.0 artifact failed to initialize on this proxy version.
-
-To reproduce, install minecraft-protocol, set JAVA_HOME to Java 25 and set HOLA_BRIDGE, HOLA_WORLDS, LIMBO_API and LIMBO_RECONNECT to the four plugin JAR paths. Run `node tests/switch.cjs <rust-binary> <velocity-jar> <default-velocity.toml>`. The test uses loopback, two temporary Rust listeners and a 1.20.4 headless client. It restricts packet preparation to that protocol for the test only. Release CI compiles the modules. This proxy test runs separately.
+For the isolated Velocity test, install minecraft-protocol and set HOLA_BRIDGE and HOLA_WORLDS to the built plugin JAR paths. Run `node tests/switch.cjs <native-binary> <velocity-jar> <default-velocity.toml>`. It starts two loopback backends and a temporary proxy, creates two managed worlds, checks a Java greeting on a 1.20.4 client, rejects deletion during a visit, returns through /leave and removes both worlds.

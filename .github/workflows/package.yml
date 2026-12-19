@@ -69,17 +69,16 @@ jobs:
           java-version: '21'
       - run: node java/build.cjs
       - run: node tests/shared.mjs target/release/holalimbo${{ matrix.suffix }} --java
+      - run: node tests/worlds.mjs target/release/holalimbo${{ matrix.suffix }}
       - name: Build optional Velocity modules
         shell: bash
         run: |
           set -euo pipefail
           velocity=b4e3164df5377346854dc6cb9e6a78022b1946ff69e89676313f5f6f1c6f0fb3
-          api=49e4c74df0b0eea87cad4700d3eaf73b3b384c3c6b0e0e61cda462f104c309d5
           curl -fsSL --retry 3 -A 'HolaLimbo/0.1 (https://github.com/CraftHavenTeam/HolaLimbo)' "https://fill-data.papermc.io/v1/objects/$velocity/velocity-3.5.1-615.jar" -o velocity.jar
-          curl -fsSL --retry 3 https://maven.elytrium.net/repo/net/elytrium/limboapi/api/1.1.26/api-1.1.26.jar -o api.jar
-          printf '%s  velocity.jar\n%s  api.jar\n' "$velocity" "$api" | sha256sum -c -
+          echo "$velocity  velocity.jar" | sha256sum -c -
           node bridge/build.cjs velocity.jar bridge/HolaBridge.jar
-          node bridge/build.cjs velocity.jar bridge/HolaWorlds.jar api.jar
+          node bridge/build.cjs velocity.jar bridge/HolaWorlds.jar worlds
       - name: Package Linux
         if: runner.os == 'Linux'
         run: |

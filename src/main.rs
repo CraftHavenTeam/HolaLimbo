@@ -9,6 +9,7 @@ mod formats;
 mod inventory;
 mod items;
 mod java;
+mod managed;
 mod play;
 mod plugins;
 mod signs;
@@ -55,6 +56,7 @@ mod tests {
     #[tokio::test]
     async fn login_capacity_status_and_ping() {
         let server = Arc::new(Server {
+            world_name: "standalone".into(),
             changes: Default::default(),
             cache: Default::default(),
             maps: Default::default(),
@@ -116,9 +118,10 @@ use tokio::{
 };
 
 struct Server {
+    world_name: String,
     changes: Arc<changes::Changes>,
     cache: cache::Cache,
-    maps: items::Maps,
+    maps: Arc<items::Maps>,
     options: plugins::Options,
     plugins: plugins::Plugins,
     guard: Option<Vec<u8>>,
@@ -564,11 +567,12 @@ async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::path::Path::new("config.toml");
-    if std::env::args_os().len() == 1 && !path.try_exists()? {
+    let managed = std::env::args_os().nth(1).is_some_and(|x| x == "--worlds");
+    if (managed || std::env::args_os().len() == 1) && !path.try_exists()? {
         std::fs::write(path, include_str!("../config.example.toml"))?
     }
     let mut paths = std::env::args_os()
-        .skip(1)
+        .skip(if managed { 3 } else { 1 })
         .map(std::path::PathBuf::from)
         .collect::<Vec<_>>();
     if paths.is_empty() {
@@ -576,7 +580,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut listeners = Vec::new();
     for path in paths {
-        let cfg: Config = toml::from_str(&std::fs::read_to_string(path)?)?;
+        let mut cfg: Config = toml::from_str(&std::fs::read_to_string(path)?)?;
+        if managed {
+            cfg.velocity.enabled = true;
+            cfg.velocity.secret_file = std::env::args_os()
+                .nth(2)
+                .ok_or("Expected forwarding secret path")?
+                .into();
+        }
         let max = cfg.max_players;
         if cfg.welcome.len() > 4096 || cfg.motd.len() > 4096 {
             return Err("welcome and motd must each fit in 4096 bytes".into());
@@ -613,13 +624,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let terrain = terrain::load(&cfg.limbo)?.map(Arc::new);
         let server = Arc::new(Server {
+            world_name: "standalone".into(),
             cache: Default::default(),
             guard,
             changes: changes.clone(),
             addresses: Default::default(),
-            plugins: plugins::Plugins::with_world(&cfg.limbo, terrain.clone(), changes)?,
+            plugins: plugins::Plugins::with_world(
+                &cfg.limbo,
+                terrain.clone(),
+                changes,
+                java::Host::start(&cfg.limbo.java_host, &cfg.limbo.plugin_directory)?.map(Arc::new),
+            )?,
             terrain,
-            maps: items::load(&cfg.limbo)?,
+            maps: Arc::new(items::load(&cfg.limbo)?),
             options: cfg.limbo,
             max,
             slots: Semaphore::new(max),
@@ -627,6 +644,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             key,
             welcome: cfg.welcome,
         });
+        if managed {
+            managed::run(server).await?;
+            return Ok(());
+        }
         let listener = TcpListener::bind(&cfg.bind).await?;
         if server.options.json_logs {
             println!(
