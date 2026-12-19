@@ -13,12 +13,17 @@ impl Server {
             std::fs::create_dir_all(&path)?;
             options.inventory_directory = path.to_string_lossy().into_owned();
         }
-        let plugins = plugins::Plugins::with_world(
-            &options,
-            self.terrain.clone(),
-            changes.clone(),
-            self.plugins.java.clone(),
-        )?;
+        // Only Rhai's block_at callback captures world-local edits.
+        let plugins = if options.plugins {
+            Arc::new(plugins::Plugins::with_world(
+                &options,
+                self.terrain.clone(),
+                changes.clone(),
+                self.plugins.java.clone(),
+            )?)
+        } else {
+            self.plugins.clone()
+        };
         Ok(Arc::new(Self {
             world_name: name.into(),
             changes,
