@@ -1,5 +1,10 @@
+mod action_ids;
+mod actions;
+mod cache;
 mod compression;
 mod display;
+mod formats;
+mod items;
 mod play;
 mod plugins;
 mod signs;
@@ -46,13 +51,15 @@ mod tests {
     #[tokio::test]
     async fn login_capacity_status_and_ping() {
         let server = Arc::new(Server {
+            cache: Default::default(),
+            maps: Default::default(),
             max: 1,
             slots: Semaphore::new(1),
             motd: "Hola".into(),
             key: None,
             welcome: "Hola".into(),
             options: Default::default(),
-            plugins: plugins::Plugins::load(false).unwrap(),
+            plugins: plugins::Plugins::load(&Default::default(), None).unwrap(),
             addresses: Default::default(),
             guard: None,
             terrain: None,
@@ -104,10 +111,12 @@ use tokio::{
 };
 
 struct Server {
+    cache: cache::Cache,
+    maps: items::Maps,
     options: plugins::Options,
     plugins: plugins::Plugins,
     guard: Option<Vec<u8>>,
-    terrain: Option<terrain::Schematic>,
+    terrain: Option<Arc<terrain::Schematic>>,
     addresses: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>,
     slots: Semaphore,
     max: usize,
@@ -172,10 +181,14 @@ async fn frame(s: &mut (impl AsyncReadExt + Unpin)) -> io::Result<Vec<u8>> {
 }
 
 async fn send(s: &mut (impl AsyncWriteExt + Unpin), id: u8, body: &[u8]) -> io::Result<()> {
-    let data = compression::encode([&[id][..], body].concat())?;
+    let packet = frame_bytes(id, body)?;
+    timeout(Duration::from_secs(5), s.write_all(&packet)).await?
+}
+fn frame_bytes(id: u8, body: &[u8]) -> io::Result<Vec<u8>> {
+    let data = compression::encode([var(id.into()).as_slice(), body].concat())?;
     let mut packet = var(data.len() as u32);
     packet.extend(data);
-    timeout(Duration::from_secs(5), s.write_all(&packet)).await?
+    Ok(packet)
 }
 
 fn uuid(name: &str) -> String {
@@ -363,6 +376,12 @@ async fn login<'a>(s: &mut TcpStream, server: &'a Server) -> io::Result<Option<P
     if (766..=767).contains(&protocol) {
         profile.push(0)
     }
+    for response in server.plugins.call("on_login", &name, protocol, &player.id) {
+        if let Some(reason) = response.strip_prefix("kick:") {
+            reject(s, reason).await?;
+            return Ok(None);
+        }
+    }
     let limit = server.options.compression_threshold;
     if protocol >= 776 {
         let mut session_id = [0; 16];
@@ -390,14 +409,19 @@ async fn login<'a>(s: &mut TcpStream, server: &'a Server) -> io::Result<Option<P
         if protocol == 778 && limit >= 0 {
             compression::LIMIT.with(|l| l.set(Some(limit as usize)))
         }
-        world::configure(s, protocol).await?
+        for message in server
+            .plugins
+            .call("on_config", &name, protocol, &player.id)
+        {
+            if let Some(raw) = message.strip_prefix("packet:") {
+                actions::config(s, raw).await?;
+            }
+        }
+        world::configure(s, protocol, server).await?
     }
     version.spawn(s, server, &name, &profile_data).await?;
     player.joined = true;
     player.log("join");
-    for response in server.plugins.call("on_join", &name, protocol, &player.id) {
-        version.output(s, &response).await?
-    }
     Ok(Some(player))
 }
 
@@ -411,50 +435,109 @@ async fn session(s: TcpStream, server: Arc<Server>) -> io::Result<()> {
         .await
 }
 async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
-    let Some(player) = timeout(Duration::from_secs(15), login(&mut s, &server)).await?? else {
+    let Some(player) = timeout(
+        Duration::from_secs(server.options.login_timeout),
+        login(&mut s, &server),
+    )
+    .await??
+    else {
         return Ok(());
     };
     let v = player.v;
     let mut view = terrain::View::new(&server);
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    let mut tick = tokio::time::interval(Duration::from_micros(
+        1_000_000 / u64::from(server.options.chunks_per_second),
+    ));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut api = actions::Session::new();
+    for action in &server.options.on_spawn {
+        api.emit(&mut s, &player, action).await?;
+    }
+    for event in ["on_spawn", "on_join"] {
+        api.hook(&mut s, &player, event, &player.id).await?
+    }
+    let has_tick = server.plugins.has("on_tick");
+    let has_input = [
+        "on_move",
+        "on_rotate",
+        "on_ground",
+        "on_teleport",
+        "on_chat",
+        "on_packet",
+        "on_plugin_message",
+        "on_click",
+    ]
+    .iter()
+    .any(|h| server.plugins.has(h));
+    let mut timer = tokio::time::interval(Duration::from_millis(server.options.tick_ms));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    timer.reset();
+    let started = Instant::now();
+    let mut budget = 64;
+    let mut window = started;
+    let mut input_bytes = 0usize;
     let mut last_command = None;
-    let mut id = 0u32;
-    let mut answered = true;
-    let mut deadline = Instant::now();
+    let mut id = 1u32;
+    send(&mut s, v.ping, &v.challenge(id)).await?;
+    api.challenge();
+    let mut answered = false;
+    let mut deadline = Instant::now() + Duration::from_secs(if v.protocol < 47 { 2 } else { 10 });
     let (mut reader, mut writer) = s.split();
     loop {
         let pending = frame(&mut reader);
         tokio::pin!(pending);
         loop {
             tokio::select! {
-                           biased;
-                           _=tokio::time::sleep_until(deadline)=>{
-                               if !answered {return Err(ErrorKind::TimedOut.into())}
-                               id=id.wrapping_add(1);
-                               send(&mut writer,v.ping,&v.challenge(id)).await?;
-                               answered=false;
-                               deadline=Instant::now()+Duration::from_secs(if v.protocol<47 {2}else{10});
-                           }
-                           _=tick.tick(), if view.pending()=>{timeout(Duration::from_secs(5),view.step(&mut writer,v.protocol,&server)).await??;}
-            result=&mut pending=>{
-                               let packet=result?; if server.terrain.is_some(){view.observe(v.protocol,&packet)}
-                               if packet[0]==v.reply && packet[1..]==v.challenge(id){answered=true}
-                               if let Some(command)=v.command(&packet).await?{
-                                   if last_command.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(200)){
-                                       last_command=Some(Instant::now());
-                                       let key=command.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                                       if let Some(message)=server.options.commands.get(&key){
-                                           v.output(&mut writer,&message.replace("{player}",&player.name)).await?;
-                                       }
-                                       for response in server.plugins.call("on_command",&player.name,v.protocol,&command){
-                                           v.output(&mut writer,&response).await?;
-                                       }
-                                   }
-                               }
-                               break
-                           }
-                       }
+                _=tokio::time::sleep_until(deadline)=>{
+                    if !answered {return Err(ErrorKind::TimedOut.into())}
+                    id=id.wrapping_add(1);
+                    send(&mut writer,v.ping,&v.challenge(id)).await?;
+                    answered=false;
+                    api.challenge();
+                    deadline=Instant::now()+Duration::from_secs(if v.protocol<47 {2}else{10});
+                }
+                _=tick.tick(), if view.pending()=>{
+                    timeout(Duration::from_secs(5),view.step(&mut writer,v.protocol,&server)).await??;
+                }
+                _=timer.tick(), if has_tick=>{
+                    api.hook(&mut writer,&player,"on_tick",&started.elapsed().as_millis().to_string()).await?;
+                }
+                result=&mut pending=>{
+                    let packet=result?;
+                    if window.elapsed()>=Duration::from_secs(1){
+                        budget=64;
+                        window=Instant::now();
+                        input_bytes=0;
+                    }
+                    input_bytes+=packet.len();
+                    if packet.len()>server.options.max_play_packet||input_bytes>server.options.max_input_per_second{return Err(invalid())}
+                    if packet[0]==action_ids::ids(v.protocol)[9]&&server.options.max_chat_bytes<1024{
+                        read_string(&mut &packet[1..],server.options.max_chat_bytes).await?;
+                    }
+                    if server.terrain.is_some(){view.observe(v.protocol,&packet)}
+                    if packet[0]==v.reply && !answered && packet[1..]==v.challenge(id){
+                        answered=true;
+                        api.pong()
+                    }
+                    if has_input{
+                        if budget>0{
+                            budget-=1;
+                            api.incoming(&mut writer,&player,&packet).await?
+                        }
+                    }
+                    if let Some(command)=v.command(&packet).await?{
+                        if last_command.is_none_or(|t:Instant|t.elapsed()>=Duration::from_millis(200)){
+                            last_command=Some(Instant::now());
+                            let key=command.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                            if let Some(message)=server.options.commands.get(&key){
+                                api.emit(&mut writer,&player,message).await?;
+                            }
+                            api.hook(&mut writer,&player,"on_command",&command).await?;
+                        }
+                    }
+                    break
+                }
+            }
         }
     }
 }
@@ -462,66 +545,103 @@ async fn connected(mut s: TcpStream, server: Arc<Server>) -> io::Result<()> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::path::Path::new("config.toml");
-    if !path.try_exists()? {
+    if std::env::args_os().len() == 1 && !path.try_exists()? {
         std::fs::write(path, include_str!("../config.example.toml"))?
     }
-    let cfg: Config = toml::from_str(&std::fs::read_to_string(path)?)?;
-    let max = cfg.max_players;
-    if cfg.welcome.len() > 4096 || cfg.motd.len() > 4096 {
-        return Err("welcome and motd must each fit in 4096 bytes".into());
+    let mut paths = std::env::args_os()
+        .skip(1)
+        .map(std::path::PathBuf::from)
+        .collect::<Vec<_>>();
+    if paths.is_empty() {
+        paths.push(path.to_path_buf())
     }
-    if !(1..=100000).contains(&max) {
-        return Err("max_players must be between 1 and 100000".into());
-    }
-    let key = if cfg.velocity.enabled {
-        let raw = std::fs::read_to_string(cfg.velocity.secret_file)?;
-        let key = raw.trim_end_matches(['\r', '\n']);
-        if key.trim().is_empty() || key.contains(['\r', '\n']) {
-            return Err("Invalid Velocity secret".into());
+    let mut listeners = Vec::new();
+    for path in paths {
+        let cfg: Config = toml::from_str(&std::fs::read_to_string(path)?)?;
+        let max = cfg.max_players;
+        if cfg.welcome.len() > 4096 || cfg.motd.len() > 4096 {
+            return Err("welcome and motd must each fit in 4096 bytes".into());
         }
-        Some(key.as_bytes().to_vec())
-    } else {
-        None
-    };
-    cfg.limbo.validate(cfg.velocity.enabled)?;
-    let guard = if cfg.limbo.bungeeguard_file.is_empty() {
-        None
-    } else {
-        let token = std::fs::read_to_string(&cfg.limbo.bungeeguard_file)?
-            .trim()
-            .as_bytes()
-            .to_vec();
-        if token.is_empty() {
-            return Err("Empty BungeeGuard token".into());
+        if !(1..=100000).contains(&max) {
+            return Err("max_players must be between 1 and 100000".into());
         }
-        Some(token)
-    };
-    let server = Arc::new(Server {
-        guard,
-        addresses: Default::default(),
-        plugins: plugins::Plugins::load(cfg.limbo.plugins)?,
-        terrain: terrain::load(&cfg.limbo)?,
-        options: cfg.limbo,
-        max,
-        slots: Semaphore::new(max),
-        motd: cfg.motd,
-        key,
-        welcome: cfg.welcome,
-    });
-    let listener = TcpListener::bind(&cfg.bind).await?;
-    if server.options.json_logs {
-        println!(
-            "{}",
-            json!({"event":"ready","address":listener.local_addr()?.to_string(),"velocity":cfg.velocity.enabled})
-        )
-    } else {
-        println!(
-            "Hola Limbo | {} | Velocity Modern = {}",
-            listener.local_addr()?,
-            cfg.velocity.enabled
-        );
+        let key = if cfg.velocity.enabled {
+            let raw = std::fs::read_to_string(cfg.velocity.secret_file)?;
+            let key = raw.trim_end_matches(['\r', '\n']);
+            if key.trim().is_empty() || key.contains(['\r', '\n']) {
+                return Err("Invalid Velocity secret".into());
+            }
+            Some(key.as_bytes().to_vec())
+        } else {
+            None
+        };
+        cfg.limbo.validate(cfg.velocity.enabled)?;
+        let guard = if cfg.limbo.bungeeguard_file.is_empty() {
+            None
+        } else {
+            let token = std::fs::read_to_string(&cfg.limbo.bungeeguard_file)?
+                .trim()
+                .as_bytes()
+                .to_vec();
+            if token.is_empty() {
+                return Err("Empty BungeeGuard token".into());
+            }
+            Some(token)
+        };
+        let terrain = terrain::load(&cfg.limbo)?.map(Arc::new);
+        let server = Arc::new(Server {
+            cache: Default::default(),
+            guard,
+            addresses: Default::default(),
+            plugins: plugins::Plugins::load(&cfg.limbo, terrain.clone())?,
+            terrain,
+            maps: items::load(&cfg.limbo)?,
+            options: cfg.limbo,
+            max,
+            slots: Semaphore::new(max),
+            motd: cfg.motd,
+            key,
+            welcome: cfg.welcome,
+        });
+        let listener = TcpListener::bind(&cfg.bind).await?;
+        if server.options.json_logs {
+            println!(
+                "{}",
+                json!({"event":"ready","address":listener.local_addr()?.to_string(),"velocity":cfg.velocity.enabled})
+            )
+        } else {
+            println!(
+                "Hola Limbo | {} | Velocity Modern = {}",
+                listener.local_addr()?,
+                cfg.velocity.enabled
+            );
+        }
+        listeners.push((listener, server));
     }
-    let connections = Arc::new(Semaphore::new(max + 64));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (listener, server) in listeners {
+        tasks.spawn(serve(listener, server));
+    }
+    tasks.join_next().await.unwrap()??;
+    Ok(())
+}
+async fn serve(listener: TcpListener, server: Arc<Server>) -> io::Result<()> {
+    let connections = Arc::new(Semaphore::new(server.max + 64));
+    if server.options.metrics_seconds > 0 {
+        let owner = Arc::downgrade(&server);
+        let seconds = server.options.metrics_seconds;
+        let address = listener.local_addr()?.to_string();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                let Some(server) = owner.upgrade() else { break };
+                println!(
+                    "{}",
+                    json!({"event":"metrics","address":address,"online":server.max-server.slots.available_permits(),"cache":server.cache.stats()})
+                );
+            }
+        });
+    }
     loop {
         let (s, _) = listener.accept().await?;
         let Ok(permit) = connections.clone().try_acquire_owned() else {

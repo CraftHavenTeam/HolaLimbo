@@ -67,13 +67,84 @@ fn on_command(player, protocol, command) {
 }
 ```
 
-| Optional hook | Third argument | Result |
-| --- | --- | --- |
-| `on_join(player, protocol, uuid)` | Player UUID | One message for the joining player |
-| `on_command(player, protocol, command)` | Command including arguments, without the slash | One reply for the sender |
-| `on_leave(player, protocol, uuid)` | Player UUID | Return an empty string. Use `print()` for logging |
+Each handler can return a string or an array of actions. Use `chat:`, `action:`, `title:` or `subtitle:` to select the destination. An empty string sends nothing. Handlers run in filename order with fresh scopes. All matching scripts can respond. Command events are limited to one every 200 ms per player. Runtime errors are logged. A syntax error stops startup and identifies the file. Use trusted local scripts only. Module imports are disabled and each call has a 20,000-operation limit.
 
-Each handler returns a string. Use `chat:`, `action:`, `title:` or `subtitle:` to select the destination. An empty string sends nothing. Handlers run in filename order with fresh scopes. All matching scripts can respond. Command events are limited to one every 200 ms per player. Runtime errors are logged. A syntax error stops startup and identifies the file. Use trusted local scripts only. Module imports are disabled and each call has a 20,000-operation limit.
+## Optional Velocity bridge
+
+HolaBridge runs inside Velocity. The Rust backend remains standalone. With JDK 21 and Node.js installed, run `node bridge/build.cjs /path/to/velocity.jar HolaBridge.jar` against a Velocity 3.5.1 distribution. Copy the resulting jar into Velocity's plugins directory. Define a registered server named `limbo` in Velocity or create `plugins/holabridge/bridge.properties` with the correct server name before startup.
+
+```properties
+server=limbo
+initial=false
+```
+
+Set `initial=true` to choose this backend when Velocity has an initial server and the player lacks `holabridge.bypass`. The command `/holalimbo` requires `holabridge.join`. Other proxy plugins can call `HolaBridge.send(player)`. Routing happens after proxy authentication and cannot replace an authentication gate. For initial routing the setting overrides existing choices including forced hosts. Test routing on an isolated proxy before enabling it.
+
+## Performance and instances
+
+Pass one or more TOML paths to the binary, for example `holalimbo lobby.toml queue.toml`. Each listener needs a different bind address or port. Each owns a world, limits, plugins, forwarding settings and packet cache. Paths are relative to the process working directory. With no arguments, the server loads or creates `config.toml`. Choose distinct `plugin_directory` values to isolate scripts.
+
+Under `[limbo]`, start with the following settings.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `cache_mib` | 32 | Per-instance budget for encoded packet bytes. Set 0 to disable. |
+| `chunks_per_second` | 50 | Per-player stream rate after spawn, from 1 to 500. |
+| `metrics_seconds` | 0 | Positive values print periodic JSON with address, online count, cache hits, misses, bytes and entries. |
+| `max_play_packet` | 32768 | Maximum decoded play packet bytes. |
+| `max_input_per_second` | 1048576 | Decoded play bytes per connection per one-second window. |
+| `max_chat_bytes` | 1024 | Maximum inbound chat text length in UTF-8 bytes. |
+| `login_timeout` | 15 | Seconds allowed for handshake, login and spawn. |
+| `tick_ms` | 1000 | Per-player plugin timer, from 50 to 60000 milliseconds. |
+
+The cache stores framed join, registry, chunk and image packets after compression negotiation. It separates protocols, coordinates, registry modes and maps. It evicts the oldest insertions when the byte budget or 16,384 entries is reached. It never caches player profiles or private chat. The budget excludes indexes, in-flight writes, source maps and registry tables. Size it for the most common client versions and spawn areas. Compression is optional. A higher chunk rate also increases bandwidth and CPU use on cache misses.
+
+Run `node tests/bench.cjs <binary> 0` and `node tests/bench.cjs <binary> 32` with the optional client test dependencies installed. Each round opens 80 local 1.8 connections and waits for 25 compressed chunks per client. Results include the stream rate limit and client overhead. Use `tests/load.mjs` separately for keep-alives and working set. In one Windows loopback comparison (eight rounds per setting, reversing the order after four rounds), the median for 2,000 chunks was 1,986 ms with caching disabled and 650 ms with a 32 MiB budget. This is a local wall-clock result with variable machine load, not a production throughput estimate.
+
+## Player and world actions
+
+Use `on_spawn = ["time:6000", "weather:clear", "xp:0.5 5 25"]` under `[limbo]`. Commands and Rhai callbacks use the same strings. The server expands `{player}`, `{protocol}`, `{online}` and `{ping}` (last measured round trip in milliseconds). See [lobby.rhai](examples/lobby.rhai). Only install trusted plugins. Never return user input as a complete action or interpolate untrusted text into a packet or routing action.
+
+| Action | Behavior |
+| --- | --- |
+| `chat:Hello`, `title:Ready`, `subtitle:Wait`, `action:Loading` | Display text to this player. |
+| `teleport:8 64 8 0 0` | Absolute X Y Z yaw pitch with a new teleport ID. |
+| `gamemode:3` | 0 survival, 1 creative, 2 adventure, 3 spectator. 1.7 lacks spectator mode. |
+| `abilities:7 0.05 0.1` | Flags, fly speed and walk speed. Flags combine invulnerable 1, flying 2, allow flight 4 and creative 8. |
+| `time:6000`, `weather:rain`, `weather:clear` | Override time or weather. |
+| `xp:0.5 4 20` | Bar fraction, level and total XP. |
+| `slot:37 stone 3` | Slot, item name or numeric ID, count. Zero clears. An optional fourth argument supplies hex-encoded wire NBT or the complete component patch for that protocol. |
+| `block:1 64 3 glass` | Send a temporary player-only block change. Use a default block name or protocol state ID. Reloading the chunk restores the file. |
+| `map:logo 36` | Send a map and put it in slot 36. Use `none` for pixels only. |
+| `kick:Goodbye` | Close with a reason. |
+| `connect:lobby` | Ask the proxy to connect to a registered server via the BungeeCord channel. Requires proxy support. |
+| `transfer:example.org 25565` | Request client transfer on 1.20.5 and later. |
+| `plugin:example:channel 0102` | Send a plugin message with a hex payload. |
+| `event:3 2`, `packet:12 00ff` | Advanced game-event ID and float, or decimal packet ID and hexadecimal payload. Use only with matching protocols. |
+
+Open [map.html](examples/map.html) locally to convert an image to 16,384 indexed map pixels. Configure `maps = { logo = "logo.map" }` in `[limbo]`. Images are loaded at startup. The converter uses a limited common palette. Map IDs follow the alphabetical order of configured names, starting at zero.
+
+World settings include `dimension` (`overworld`, `the_nether`, `the_end`), `game_mode`, `reduced_debug`, `simulation_distance`, `fly_speed`, `walk_speed`, `biome` (numeric registry index, version dependent), `sky_light` and `block_light` (0–15). Lighting is uniform for clients with light data in the chunk packet. Separate light packets for 1.14–1.17 are not implemented. Non-overworld dimensions use Y=0–255. Gameplay simulation and inventory persistence are outside these visual controls.
+
+### Rhai hooks
+
+All hooks receive the player name, integer protocol ID and a string. Play hooks accept up to 32 actions per call, each up to 4096 bytes. Input hooks sample at most 64 inbound packets per second per player. Hook names are indexed at startup.
+
+| Hook | Third argument and timing |
+| --- | --- |
+| `on_login` | UUID after forwarding and capacity checks. Only `kick:` is honored. |
+| `on_config` | UUID before configuration registries on 1.20.2+. Only raw configuration `packet:` actions are sent. |
+| `on_spawn`, `on_join` | UUID after spawn. Both run in that order. |
+| `on_tick` | Elapsed session milliseconds as text. |
+| `on_chat`, `on_command` | Chat text or command without the slash. |
+| `on_move`, `on_rotate`, `on_ground` | Space-separated X Y Z, yaw pitch, or true/false. |
+| `on_teleport` | Client acknowledgement ID. |
+| `on_click` | First 2048 bytes of a container click payload as hex. |
+| `on_plugin_message` | Channel and hex data for messages up to 2048 bytes. |
+| `on_packet` | Hex play packet including ID, up to 2048 bytes. |
+| `on_leave` | UUID for cleanup or logging. |
+
+Use `block_at(x,y,z)` to query the static map, and `item_id(protocol,name)` or `state_id(protocol,name)` for numeric lookups. Missing names return -1. This is a standalone Rust backend. The optional bridge handles initial server selection. It does not load Java plugins into the Rust process or intercept unauthenticated sessions.
 
 ## Customize the waiting room
 
@@ -139,7 +210,7 @@ Every branch push starts [Release](.github/workflows/release.yml). Each commit i
 
 ### Large schematics
 
-Use a gzip-compressed Sponge v2 or v3 `.schem` file. Merge these keys into the existing `[limbo]` section. This example centers a 512 × 512 map around X=0, Z=0.
+Use a gzip-compressed Sponge v2 or v3 `.schem`, legacy MCEdit `.schematic` or Java structure `.nbt` file. The extension selects the parser. Structure files use the first palette. The volume limit also bounds expanded structure cells to one cell per byte of the configured NBT budget. Merge these keys into the existing `[limbo]` section. This example centers a 512 × 512 map around X=0, Z=0.
 
 ```toml
 [limbo]
@@ -159,7 +230,7 @@ Vanilla names and properties such as `minecraft:oak_log[axis=x]` resolve against
 
 ### Protocol data and map verification
 
-The executable embeds compact tables. Normal builds need no data downloads. To regenerate them, install `minecraft-data@3.120.0` and `prismarine-nbt` for Node.js. Run `node tests/block-tables.cjs <reports-root>` with Mojang block reports at `data-26.1/reports/blocks.json` through `data-26.4/reports/blocks.json` below that root. Run `node tests/registry-tables.cjs` to encode vanilla registry fields. These scripts use versioned protocol data from minecraft-data and Mojang reports.
+The executable embeds compact tables. Normal builds need no data downloads. To regenerate them, install `minecraft-data@3.120.0` and `prismarine-nbt` for Node.js. Run `node tests/block-tables.cjs <reports-root>` with Mojang block reports at `data-26.1/reports/blocks.json` through `data-26.4/reports/blocks.json` below that root. Run `node tests/action-ids.cjs <reports-root>` and `cargo fmt` for action IDs and item tables. Include the matching `packets.json` and `registries.json` reports. Run `node tests/registry-tables.cjs` to encode vanilla registry fields. These scripts use versioned protocol data from minecraft-data and Mojang reports.
 
 Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holalimbo 1.21.4 1.21.11 26.1` to decode 320 palette entries in a generated 1,024-chunk map. Set `HOLA_NO_PACK=1` to exercise clients returning an empty known-pack list. For 1.20.5 through 26.1 the server can send embedded registry data in response. The available groups vary by release and some newer variant registries are incomplete. Clients on 26.2–26.4 still need a matching core pack.
 
@@ -187,7 +258,19 @@ Set `HOLA_LARGE_MAP=1` when running `node tests/clients.cjs target/release/holal
 - [ ] Add more block entity types and inventory previews.
 - [ ] Test a live Bedrock player through Geyser and Floodgate.
 
+### Virtual server API
+- [x] Run multiple listeners with separate worlds and plugin directories.
+- [x] Add player actions, per-player timers, login gates and input callbacks.
+- [x] Load legacy schematics and structure NBT and expose static block queries.
+- [x] Send maps, inventory slots, XP, world time and temporary block changes.
+- [x] Route authenticated players with HolaBridge and test backend switching with 24 headless versions.
+- [ ] Provide pre-authentication integration and additional proxy callbacks.
+- [ ] Add mutable shared worlds, partial snapshots and per-position light and biome changes.
+- [ ] Add typed item component editing, persistent virtual inventories and custom packet codecs.
+- [ ] Complete version-specific light updates and real-client dimension checks.
+
 ### Operations
+- [x] Share bounded prepared packet caches, expose JSON metrics and configure per-player streaming limits.
 - [x] Publish tested Windows and Linux builds with checksums.
 - [x] Add compression controls, concurrent player limits per address and structured logging.
 - [x] Measure working set and keep-alive stability with 100 local connections for 60 seconds.

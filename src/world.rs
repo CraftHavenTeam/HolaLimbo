@@ -56,8 +56,8 @@ impl Compound {
         self.field(10, &id, group.end())
     }
 }
-const WORLD: &str = "minecraft:overworld";
-fn dimension(p: u32) -> Compound {
+
+fn dimension(p: u32, kind: &str) -> Compound {
     let mut d = Compound::default();
     for k in [
         "piglin_safe",
@@ -66,10 +66,10 @@ fn dimension(p: u32) -> Compound {
         "respawn_anchor_works",
         "shrunk",
     ] {
-        d.field(1, k, [0])
+        d.field(1, k, [(kind == "the_nether") as u8])
     }
     for k in ["natural", "has_skylight", "bed_works", "has_raids"] {
-        d.field(1, k, [1])
+        d.field(1, k, [(kind == "overworld") as u8])
     }
     d.field(6, "coordinate_scale", 1f64.to_be_bytes());
     d.float("ambient_light", 1.);
@@ -78,7 +78,7 @@ fn dimension(p: u32) -> Compound {
     d.int("min_y", 0);
     d.int("monster_spawn_block_light_limit", 0);
     d.int("monster_spawn_light_level", 0);
-    d.string("effects", WORLD);
+    d.string("effects", &format!("minecraft:{kind}"));
     d.string(
         "infiniburn",
         if p >= 758 {
@@ -118,14 +118,14 @@ fn full_data(p: u32) -> &'static [Vec<u8>] {
         }
     })
 }
-fn codec(p: u32) -> Vec<u8> {
+fn codec(p: u32, kind: &str) -> Vec<u8> {
     let mut root = Compound::default();
     if p < 751 {
-        let mut d = dimension(p);
-        d.string("name", WORLD);
+        let mut d = dimension(p, kind);
+        d.string("name", &format!("minecraft:{kind}"));
         root.list("dimension", vec![d]);
     } else {
-        root.registry("dimension_type", vec![("overworld", dimension(p))]);
+        root.registry("dimension_type", vec![(kind, dimension(p, kind))]);
         root.0.extend(&full_data(p)[0]);
     }
     let mut out = vec![10];
@@ -136,31 +136,43 @@ fn codec(p: u32) -> Vec<u8> {
     out
 }
 
-pub fn join(p: u32, max: usize, distance: u8) -> Vec<u8> {
+pub fn join(p: u32, max: usize, opts: &plugins::Options) -> Vec<u8> {
+    let world = format!("minecraft:{}", opts.dimension);
+    let distance = opts.view_distance;
     let mut b = 1i32.to_be_bytes().to_vec();
     if p >= 751 {
         b.push(0)
     }
     if p < 764 {
-        b.extend([3, 255])
+        b.extend([opts.game_mode, 255])
     }
     b.push(1);
-    b.extend(string(WORLD));
+    b.extend(string(&world));
     if p < 764 {
-        b.extend(codec(p))
+        b.extend(codec(p, &opts.dimension))
     } else {
         b.extend(var(max as u32));
-        b.extend([distance, 2, 1, 0, 0])
+        b.extend([
+            distance,
+            opts.simulation_distance,
+            opts.reduced_debug as u8,
+            0,
+            0,
+        ])
     }
     if p >= 766 {
-        b.push(0)
+        b.push(match opts.dimension.as_str() {
+            "the_nether" => 3,
+            "the_end" => 2,
+            _ => 0,
+        })
     } else if (751..759).contains(&p) {
         b.extend([10, 0, 0]);
-        b.extend(dimension(p).end())
+        b.extend(dimension(p, &opts.dimension).end())
     } else {
-        b.extend(string(WORLD))
+        b.extend(string(&world))
     }
-    b.extend(string(WORLD));
+    b.extend(string(&world));
     if p < 778 {
         b.extend([0; 8]);
     }
@@ -172,11 +184,11 @@ pub fn join(p: u32, max: usize, distance: u8) -> Vec<u8> {
         }
         b.push(distance);
         if p >= 757 {
-            b.push(2)
+            b.push(opts.simulation_distance)
         }
-        b.extend([1, 0]);
+        b.extend([opts.reduced_debug as u8, 0]);
     } else {
-        b.extend([3, 255])
+        b.extend([opts.game_mode, 255])
     }
     if p < 778 {
         b.push(0)
@@ -200,12 +212,16 @@ pub fn join(p: u32, max: usize, distance: u8) -> Vec<u8> {
     b
 }
 
-pub async fn configure(s: &mut TcpStream, p: u32) -> io::Result<()> {
+pub async fn configure(s: &mut TcpStream, p: u32, server: &Server) -> io::Result<()> {
     let finish = if p < 766 {
-        send(s, 5, &codec(p)).await?;
+        server
+            .prepared(s, cache::Key::Registry(p, true, 0), 5, || {
+                Ok(codec(p, &server.options.dimension))
+            })
+            .await?;
         2
     } else {
-        known_packs(s, p).await?;
+        known_packs(s, p, server).await?;
         3
     };
     send(s, finish, &[]).await?;
@@ -217,7 +233,7 @@ pub async fn configure(s: &mut TcpStream, p: u32) -> io::Result<()> {
     Err(invalid())
 }
 
-async fn known_packs(s: &mut TcpStream, p: u32) -> io::Result<()> {
+async fn known_packs(s: &mut TcpStream, p: u32, server: &Server) -> io::Result<()> {
     let releases = match p {
         766 => "1.20.5 1.20.6",
         767 => "1.21 1.21.1",
@@ -250,8 +266,10 @@ async fn known_packs(s: &mut TcpStream, p: u32) -> io::Result<()> {
         let mut r = &answer[1..];
         let count = number(&mut r).await?;
         if count == 0 && r.is_empty() && p <= 775 {
-            for group in full_data(p) {
-                send(s, 7, group).await?;
+            for (i, group) in full_data(p).iter().enumerate() {
+                server
+                    .prepared(s, cache::Key::Registry(p, true, i), 7, || Ok(group.clone()))
+                    .await?;
             }
             return Ok(());
         }
@@ -269,8 +287,10 @@ async fn known_packs(s: &mut TcpStream, p: u32) -> io::Result<()> {
         return Err(invalid());
     }
     // Omit entry contents only after the client confirmed its built-in pack.
-    for data in registries(p) {
-        send(s, 7, data).await?;
+    for (i, data) in registries(p).iter().enumerate() {
+        server
+            .prepared(s, cache::Key::Registry(p, false, i), 7, || Ok(data.clone()))
+            .await?;
     }
     Ok(())
 }

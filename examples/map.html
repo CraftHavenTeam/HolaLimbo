@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hola Limbo · Map converter</title>
+<style>
+body{background:#111b22;color:#e8f7fc;max-width:36rem;margin:8vh auto;padding:1rem;font:17px/1.6 system-ui}
+h1{font-size:2rem;margin:.3rem 0}small,a{color:#80e2ce}canvas{width:min(100%,384px);display:block;margin:1.4rem 0;image-rendering:pixelated;background:#243847}
+input::file-selector-button,a{padding:.65rem 1rem;border:0;border-radius:.4rem;background:#80e2ce;color:#111b22;font-weight:bold;text-decoration:none}
+code{color:#80e2ce}
+</style>
+<small>HOLA LIMBO</small>
+<h1>Map converter</h1>
+<p>Select a local image to fit it on one 128 × 128 map. The preview uses a shared legacy color palette. Transparent pixels stay blank. Nothing is uploaded.</p>
+<input type="file" accept="image/*" id="file">
+<canvas width="128" height="128" id="preview"></canvas>
+<a hidden id="save" download="logo.map">Save logo.map</a>
+<p>Place the file beside your configuration and add <code>maps = { logo = "logo.map" }</code> to <code>[limbo]</code>. Use <code>map:logo 36</code> to send it.</p>
+<script>
+const bases=[0x7fb238,0xf7e9a3,0xc7c7c7,0xff0000,0xa0a0ff,0xa7a7a7,0x007c00,0xffffff,0xa4a8b8,0x976d4d,0x707070,0x4040ff,0x8f7748,0xfffcf5,0xd87f33,0xb24cd8,0x6699d8,0xe5e533,0x7fcc19,0xf27fa5,0x4c4c4c,0x999999,0x4c7f99,0x7f3fb2,0x334cb2,0x664c33,0x667f33,0x993333,0x191919,0xfaee4d,0x5cdbd5,0x4a80ff,0x00d93a,0x815631,0x700200]
+const palette=bases.flatMap(rgb=>[180,220,255,135].map(k=>[16,8,0].map(n=>Math.floor(((rgb>>n)&255)*k/255))))
+const ctx=document.querySelector('canvas').getContext('2d'), link=document.getElementById('save')
+document.getElementById('file').onchange=async e=>{
+ link.hidden=true
+ const file=e.target.files[0]
+ if(!file)return
+ const img=await createImageBitmap(file)
+ const scale=128/Math.max(img.width,img.height),w=scale*img.width,h=scale*img.height
+ ctx.clearRect(0,0,128,128)
+ ctx.drawImage(img,(128-w)/2,(128-h)/2,w,h)
+ img.close()
+ const frame=ctx.getImageData(0,0,128,128),d=frame.data,out=new Uint8Array(16384)
+ for(let i=0;i<out.length;i++){
+   const j=i*4
+   if(d[j+3]<128){d[j+3]=0;continue}
+   let best=Infinity,index=0
+   palette.forEach(([r,g,b],n)=>{
+     const dist=2*(r-d[j])**2+3*(g-d[j+1])**2+(b-d[j+2])**2
+     if(dist<best){best=dist;index=n}
+   })
+   out[i]=index+4
+   d.set([...palette[index],255],j)
+ }
+ ctx.putImageData(frame,0,0)
+ if(link.href)URL.revokeObjectURL(link.href)
+ link.href=URL.createObjectURL(new Blob([out]))
+ link.hidden=false
+}
+</script></html>

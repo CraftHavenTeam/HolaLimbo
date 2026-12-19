@@ -20,7 +20,7 @@ for(const p of [751,753,...Array.from({length:22},(_,i)=>754+i)]){
   }else{
     for(const {id,entries} of Object.values(codec)){
       const first=id==='minecraft:dimension_type'?'minecraft:overworld':id==='minecraft:worldgen/biome'?'minecraft:plains':null
-      const list=[...entries].sort((a,b)=>Number(b.key===first)-Number(a.key===first))
+      const list=[...entries].sort((a,b)=>Number(b.key===first)-Number(a.key===first)||(id==="minecraft:dimension_type"?(a.key<b.key?-1:1):0))
       const pieces=[Buffer.from([...string(id),...vi(list.length)])]
       for(const {key,value} of list){
         if(!value)throw Error(key)

@@ -58,7 +58,13 @@ async function run(){
     .replace(/^login-ratelimit = .*$/m,'login-ratelimit = 0')
     .replace(/\[servers\][\s\S]*?\[advanced\]/,'[servers]\nfirst = "127.0.0.1:39566"\nsecond = "127.0.0.1:39567"\ntry = ["first"]\n[forced-hosts]\n[advanced]')
   if(!config.includes('bind = "127.0.0.1:39565"'))throw Error('Missing local bind')
-  fs.writeFileSync(path.join(dir,'velocity.toml'),config)
+  if(process.env.HOLA_BRIDGE){
+    const folder=path.join(dir,'plugins','holabridge')
+    fs.mkdirSync(folder,{recursive:true})
+    fs.copyFileSync(process.env.HOLA_BRIDGE,path.join(dir,'plugins','HolaBridge.jar'))
+    fs.writeFileSync(path.join(folder,'bridge.properties'),'server=first\ninitial=true\n')
+  }
+  fs.writeFileSync(path.join(dir,'velocity.toml'),process.env.HOLA_BRIDGE?config.replace('try = ["first"]','try = ["second"]'):config)
   const proxy=start(process.env.JAVA_HOME?path.join(process.env.JAVA_HOME,'bin','java'):'java',['-Xmx256M','-XX:ActiveProcessorCount=2','-jar',path.resolve(process.argv[3])],dir)
   proxy.stdout.pipe(process.stdout)
   await new Promise((resolve,reject)=>{

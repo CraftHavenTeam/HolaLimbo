@@ -49,3 +49,9 @@ for (const p of versions) {
   console.log(p,Object.keys(table).length,max)
 }
 fs.writeFileSync('src/blocks.bin',Buffer.concat(out))
+
+const legacy=Object.entries(mc.legacy.pc.blocks).map(([key,name])=>{
+  const [id,meta]=key.split(':').map(Number)
+  return (id*16+meta)+' '+name
+})
+fs.writeFileSync('src/legacy.txt',legacy.join('\n')+'\n')

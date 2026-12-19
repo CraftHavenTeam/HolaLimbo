@@ -4,8 +4,8 @@ use super::*;
 pub struct Version {
     pub protocol: u32,
     join: u8,
-    abilities: u8,
-    position: u8,
+    pub abilities: u8,
+    pub position: u8,
     pub chat: u8,
     pub ping: u8,
     pub reply: u8,
@@ -68,36 +68,48 @@ impl Version {
         let max = server.max;
         let options = &server.options;
         let p = self.protocol;
-        let join = if p >= 735 {
-            world::join(p, max, options.view_distance)
-        } else {
-            let mut join = 1i32.to_be_bytes().to_vec();
-            join.push(if p < 47 { 1 } else { 3 });
-            if p >= 108 {
-                join.extend([0; 4])
-            } else {
-                join.push(0)
-            }
-            if p < 477 {
-                join.push(0)
-            }
-            if p >= 573 {
-                join.extend([0; 8])
-            }
-            join.push(max.min(255) as u8);
-            join.extend(string("flat"));
-            if p >= 477 {
-                join.push(options.view_distance)
-            }
-            if p >= 47 {
-                join.push(1)
-            }
-            if p >= 573 {
-                join.push(0)
-            }
-            join
-        };
-        send(s, self.join, &join).await?;
+        server
+            .prepared(s, cache::Key::Join(p), self.join, || {
+                Ok(if p >= 735 {
+                    world::join(p, max, options)
+                } else {
+                    let mut join = 1i32.to_be_bytes().to_vec();
+                    join.push(if p < 47 && options.game_mode == 3 {
+                        1
+                    } else {
+                        options.game_mode
+                    });
+                    let dimension: i32 = match options.dimension.as_str() {
+                        "the_nether" => -1,
+                        "the_end" => 1,
+                        _ => 0,
+                    };
+                    if p >= 108 {
+                        join.extend(dimension.to_be_bytes())
+                    } else {
+                        join.push(dimension as u8)
+                    }
+                    if p < 477 {
+                        join.push(0)
+                    }
+                    if p >= 573 {
+                        join.extend([0; 8])
+                    }
+                    join.push(max.min(255) as u8);
+                    join.extend(string("flat"));
+                    if p >= 477 {
+                        join.push(options.view_distance)
+                    }
+                    if p >= 47 {
+                        join.push(options.reduced_debug as u8)
+                    }
+                    if p >= 573 {
+                        join.push(0)
+                    }
+                    join
+                })
+            })
+            .await?;
         if p >= 765 {
             let event = match p {
                 765 => 32,
@@ -109,41 +121,25 @@ impl Version {
             };
             send(s, event, &[13, 0, 0, 0, 0]).await?;
         }
-        let mut abilities = vec![7];
+        let mut abilities = vec![match options.game_mode {
+            3 => 7,
+            1 => 15,
+            _ => 0,
+        }];
         abilities.extend(
-            if server.terrain.is_some() {
-                0.05f32
-            } else {
-                0f32
-            }
-            .to_be_bytes(),
+            options
+                .fly_speed
+                .unwrap_or(if server.terrain.is_some() {
+                    0.05f32
+                } else {
+                    0f32
+                })
+                .to_be_bytes(),
         );
-        abilities.extend(0.1f32.to_be_bytes());
+        abilities.extend(options.walk_speed.to_be_bytes());
         send(s, self.abilities, &abilities).await?;
         terrain::send_chunk(s, p, server).await?;
-        let mut pos = Vec::new();
-        for v in options.spawn {
-            pos.extend(v.to_be_bytes())
-        }
-        if p >= 768 {
-            pos.insert(0, 1);
-            pos.extend([0; 24]);
-            for f in options.rotation {
-                pos.extend(f.to_be_bytes())
-            }
-            pos.extend([0; 4])
-        } else {
-            for f in options.rotation {
-                pos.extend(f.to_be_bytes())
-            }
-            pos.push(0);
-            if p >= 107 {
-                pos.push(1)
-            }
-            if (755..762).contains(&p) {
-                pos.push(0)
-            }
-        }
+        let pos = self.position_data(options.spawn, options.rotation, 1);
         send(s, self.position, &pos).await?;
         if !server.welcome.is_empty() {
             self.output(
@@ -153,5 +149,35 @@ impl Version {
             .await?;
         }
         self.present(s, server, name, profile).await
+    }
+}
+
+impl Version {
+    pub fn position_data(self, xyz: [f64; 3], angles: [f32; 2], id: u32) -> Vec<u8> {
+        let p = self.protocol;
+        let mut pos = Vec::new();
+        for v in xyz {
+            pos.extend(v.to_be_bytes())
+        }
+        if p >= 768 {
+            pos.splice(..0, var(id));
+            pos.extend([0; 24]);
+            for f in angles {
+                pos.extend(f.to_be_bytes())
+            }
+            pos.extend([0; 4])
+        } else {
+            for f in angles {
+                pos.extend(f.to_be_bytes())
+            }
+            pos.push(0);
+            if p >= 107 {
+                pos.extend(var(id))
+            }
+            if (755..762).contains(&p) {
+                pos.push(0)
+            }
+        }
+        pos
     }
 }

@@ -34,7 +34,7 @@ pub fn ids(p: u32) -> [u8; 10] {
     }
 }
 
-fn component(p: u32, message: &str) -> Vec<u8> {
+pub fn component(p: u32, message: &str) -> Vec<u8> {
     if p < 765 {
         return string(&json!({"text":message}).to_string());
     }

@@ -6,6 +6,10 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hola-client-'))
 const conf=fs.readFileSync(path.join(__dirname,'../config.example.toml'),'utf8').split('[limbo]')[0].replace('25566','0')
 fs.writeFileSync(path.join(dir,'config.toml'),conf+'\n[limbo]\ncompression_threshold=128\ntitle="Ready"\nboss_bar="Hola"\ntab_header="Players"\nplugins=true\n')
+if(process.env.HOLA_ACTIONS){
+ fs.writeFileSync(path.join(dir,'test.map'),Buffer.alloc(16384,5))
+ fs.appendFileSync(path.join(dir,'config.toml'),'maps={logo="test.map"}\non_spawn=["time:6000","xp:0.5 3 30","slot:37 stone 5","block:1 2 3 stone","map:logo","weather:rain"]\n')
+}
 const fixture=process.env.HOLA_LARGE_MAP && require('./large-map.cjs')(path.join(dir,'large.schem'))
 if(fixture)fs.appendFileSync(path.join(dir,'config.toml'),'schematic="large.schem"\nschematic_origin=[-256,0,-256]\n')
 fs.mkdirSync(path.join(dir,'plugins'))
@@ -60,7 +64,8 @@ async function check(version,port){
         }catch(e){done('chunk: '+e.message)}
       }
       if(meta.name==='keep_alive'){
-        const ready=['login','map_chunk','position'].every(n=>seen.has(n))
+        const required=['login','map_chunk','position'];if(process.env.HOLA_ACTIONS)required.push('experience','update_time','set_slot','map','block_change','game_state_change')
+        const ready=required.every(n=>seen.has(n))
         done(ready?null:'missing world packets')
       }
     })

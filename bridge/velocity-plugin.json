@@ -1,0 +1,8 @@
+{
+  "id": "holabridge",
+  "name": "HolaBridge",
+  "version": "0.1.0",
+  "main": "team.crafthaven.hola.HolaBridge",
+  "description": "Optional initial server routing for Hola Limbo",
+  "authors": ["CraftHavenTeam"]
+}
